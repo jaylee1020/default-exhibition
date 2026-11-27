@@ -6,26 +6,22 @@ import { tier } from './device.js';
 
 const MAX_LINES = 40;
 
-const panel = document.createElement('pre');
-panel.style.cssText = [
-  'position:fixed',
-  'left:0',
-  'right:0',
-  'top:env(safe-area-inset-top, 0px)',
-  'z-index:100',
-  'max-height:55vh',
-  'overflow:auto',
-  'margin:0',
-  'padding:8px',
-  'font:11px/1.35 ui-monospace, Menlo, monospace',
-  'color:#9f9',
-  'background:rgba(0,0,0,0.72)',
-  'white-space:pre-wrap',
-  'pointer-events:none'
-].join(';');
+const panel = document.createElement('aside');
+panel.className = 'debug-panel';
+
+const head = document.createElement('div');
+head.className = 'debug-head';
+const title = document.createElement('span');
+title.textContent = 'DEBUG';
+const rate = document.createElement('span');
+rate.className = 'debug-rate';
+head.append(title, rate);
+
 const status = document.createElement('div');
+status.className = 'debug-status';
 const log = document.createElement('div');
-panel.append(status, log);
+log.className = 'debug-log';
+panel.append(head, status, log);
 
 function describe(value) {
   if (value instanceof Error || value instanceof DOMException || value?.name === 'OverconstrainedError') {
@@ -42,9 +38,13 @@ function describe(value) {
   return String(value);
 }
 
-function addLine(text) {
+function addLine(text, strong = false) {
   const line = document.createElement('div');
-  line.textContent = `${(performance.now() / 1000).toFixed(1)}s ${text}`;
+  line.className = strong ? 'prompt debug-line-strong' : 'prompt';
+  const time = document.createElement('span');
+  time.className = 'debug-time';
+  time.textContent = `${(performance.now() / 1000).toFixed(1)}s`;
+  line.append(time, text);
   log.append(line);
   while (log.childElementCount > MAX_LINES) log.firstChild.remove();
 }
@@ -52,12 +52,14 @@ function addLine(text) {
 for (const level of ['error', 'warn']) {
   const original = console[level].bind(console);
   console[level] = (...args) => {
-    addLine(`${level.toUpperCase()} ${args.map(describe).join(' ')}`);
+    addLine(`${level.toUpperCase()} ${args.map(describe).join(' ')}`, level === 'error');
     original(...args);
   };
 }
-window.addEventListener('error', (event) => addLine(`UNCAUGHT ${event.message} (${event.filename}:${event.lineno})`));
-window.addEventListener('unhandledrejection', (event) => addLine(`UNHANDLED ${describe(event.reason)}`));
+window.addEventListener('error', (event) =>
+  addLine(`UNCAUGHT ${event.message} (${event.filename}:${event.lineno})`, true)
+);
+window.addEventListener('unhandledrejection', (event) => addLine(`UNHANDLED ${describe(event.reason)}`, true));
 window.addEventListener('webglcontextlost', () => addLine('WebGL context lost'), true);
 window.addEventListener('webglcontextrestored', () => addLine('WebGL context restored'), true);
 
@@ -88,8 +90,8 @@ setInterval(() => {
   const video = document.querySelector('.camera');
   const canvas = document.querySelector('canvas.poster');
   const visible = (id) => (document.getElementById(id)?.hidden ? 'hidden' : 'shown');
+  rate.textContent = `${frames} fps · ${draws} draws/s`;
   status.textContent = [
-    `frames/s ${frames}  draws/s ${draws}`,
     `canvas ${canvas?.width}x${canvas?.height} (${canvas?.style.width} x ${canvas?.style.height})`,
     `viewport ${innerWidth}x${innerHeight} vv ${Math.round(visualViewport?.height ?? 0)} dpr ${devicePixelRatio}`,
     `camera ${video?.videoWidth}x${video?.videoHeight} ready ${video?.readyState} paused ${video?.paused}`,
