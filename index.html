@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#0a0a0b" />
     <meta name="color-scheme" content="dark" />
     <title>default</title>
 
@@ -22,6 +22,7 @@
     <meta property="og:image" content="https://default.o5102o.com/icon-512.png" />
     <meta name="twitter:card" content="summary" />
 
+    <link rel="preload" href="/fonts/schibsted-grotesk-var-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/src/main.js"></script>
     <!-- Start fetching the hand-tracking runtime while the camera permission prompt is up. -->
@@ -36,25 +37,29 @@
       <p class="caption" hidden></p>
     </main>
 
-    <div id="splash" class="overlay">
-      <div>
-        <div class="spinner"></div>
-        <p class="splash-status">카메라 연결 중…</p>
-      </div>
+    <div id="splash" class="screen" role="status">
+      <p class="prompt loading">카메라 연결 중</p>
     </div>
 
-    <div id="camera-error" class="overlay" hidden>
-      <div class="error-box">
-        <div class="error-icon" aria-hidden="true">&#x1F4F7;</div>
-        <h2 id="error-title"></h2>
-        <p id="error-message"></p>
-        <button id="retry" type="button">다시 시도</button>
+    <section id="camera-error" class="screen" role="alert" aria-labelledby="error-title" hidden>
+      <div class="screen-head">
+        <button id="retry" type="button">[RETRY]</button>
       </div>
-    </div>
+      <div class="screen-body">
+        <h1 id="error-title"></h1>
+        <div id="error-message"></div>
+        <p id="error-code" class="prompt code"></p>
+      </div>
+    </section>
 
     <noscript>
       <style>#splash { display: none; }</style>
-      <div class="overlay"><p>JavaScript is required to run this app.</p></div>
+      <div class="screen">
+        <div class="screen-body">
+          <h1>JAVASCRIPT REQUIRED</h1>
+          <p class="prompt">이 전시는 JavaScript가 켜져 있어야 동작합니다.</p>
+        </div>
+      </div>
     </noscript>
   </body>
 </html>

@@ -1,8 +1,20 @@
 :root {
   color-scheme: dark;
-  font-family: Inter, system-ui, sans-serif;
-  background: #000;
-  color: #fff;
+  --ink-rgb: 236, 236, 232;
+  --text-font: "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font: 440 16px/24px var(--text-font);
+  background: #0a0a0b;
+  color: rgb(var(--ink-rgb));
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Same typeface as o5102o.com (latin subset; Korean falls back to the system font). */
+@font-face {
+  font-family: "Schibsted Grotesk";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/schibsted-grotesk-var-latin.woff2") format("woff2");
 }
 
 * {
@@ -19,7 +31,7 @@ body {
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: #000;
+  background: #0a0a0b;
   overscroll-behavior: none;
 }
 
@@ -86,74 +98,129 @@ body {
   pointer-events: none;
 }
 
-.overlay {
+/* Splash and error screens, laid out like the document pages on o5102o.com. */
+.screen {
   position: fixed;
   inset: 0;
   z-index: 10;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: #000;
-  font-family: system-ui, sans-serif;
-  text-align: center;
+  padding:
+    calc(44px + env(safe-area-inset-top, 0px))
+    calc(48px + env(safe-area-inset-right, 0px))
+    calc(44px + env(safe-area-inset-bottom, 0px))
+    calc(48px + env(safe-area-inset-left, 0px));
+  overflow-y: auto;
+  background: #0a0a0b;
 }
 
-.spinner {
-  width: 28px;
-  height: 28px;
-  margin: 0 auto 14px;
-  border: 2px solid rgb(255 255 255 / 0.1);
-  border-top-color: rgb(255 255 255 / 0.8);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+@media (max-width: 639px) {
+  .screen {
+    padding:
+      calc(32px + env(safe-area-inset-top, 0px))
+      calc(28px + env(safe-area-inset-right, 0px))
+      calc(32px + env(safe-area-inset-bottom, 0px))
+      calc(28px + env(safe-area-inset-left, 0px));
   }
 }
 
-.splash-status {
+.screen-head {
+  display: flex;
+  justify-content: flex-end;
+  height: 24px;
+  margin-bottom: 19px;
+}
+
+.screen-body {
+  max-inline-size: 62ch;
+  text-wrap: pretty;
+  color: rgba(var(--ink-rgb), 0.64);
+  animation: reveal 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.screen h1 {
+  margin: 0 0 24px;
+  font: inherit;
+  color: rgba(var(--ink-rgb), 0.96);
+}
+
+.screen p {
   margin: 0;
-  font-size: 13px;
+}
+
+/* A dim ">" before each line; wrapped lines indent past it. */
+.prompt {
+  padding-inline-start: 1.25em;
+  text-indent: -1.25em;
+}
+
+.prompt::before {
+  content: ">";
+  display: inline-block;
+  inline-size: 1.25em;
+  text-indent: 0;
   opacity: 0.5;
 }
 
-.error-box {
-  max-width: 360px;
+.prompt.code {
+  margin-top: 24px;
+  opacity: 0.5;
 }
 
-.error-icon {
-  margin-bottom: 14px;
-  font-size: 40px;
-  opacity: 0.7;
+.prompt.code:empty {
+  display: none;
 }
 
-.error-box h2 {
-  margin: 0 0 8px;
-  font-size: 17px;
-  font-weight: 700;
+.loading {
+  color: rgba(var(--ink-rgb), 0.64);
 }
 
-.error-box p {
-  margin: 0 0 18px;
-  font-size: 13px;
-  line-height: 1.5;
-  opacity: 0.6;
+.loading::after {
+  content: "_";
+  margin-left: 0.15em;
+  animation: blink 1s steps(1) infinite;
 }
 
-.error-box button {
-  padding: 9px 22px;
-  border: 1px solid rgb(255 255 255 / 0.2);
-  border-radius: 8px;
+#retry {
+  appearance: none;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -10px -12px -10px 0;
+  padding: 10px 12px;
+  border: 0;
   background: transparent;
-  color: inherit;
-  font-size: 13px;
+  font: inherit;
+  color: rgba(var(--ink-rgb), 0.64);
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: color 180ms ease;
 }
 
-.error-box button:hover {
-  border-color: rgb(255 255 255 / 0.5);
+#retry:hover,
+#retry:active,
+#retry:focus-visible {
+  color: rgba(var(--ink-rgb), 0.96);
+}
+
+#retry:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: -4px;
+  border-radius: 2px;
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen-body,
+  .loading::after {
+    animation: none;
+  }
 }

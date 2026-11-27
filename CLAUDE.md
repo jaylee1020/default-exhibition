@@ -8,7 +8,7 @@
 ```
 index.html, style.css
 src/main.js        → 부팅, 프레임 루프(새 카메라 프레임 판정, ✌️ 판정), 키보드, 리사이즈
-src/ui.js          → 캡션, 스플래시, 카메라 오류 화면
+src/ui.js          → 캡션, 스플래시, 오류 화면(카메라 오류와 그 밖의 시작 실패를 구분)
 src/engine.js      → 포스터 교체(12초)·배경 페이드·손 좌표 매핑을 묶는 엔진
 src/particles.js   → 파티클 생성, 포스터 간 모핑, 물리(스프링 + 손 반발)
 src/variation.js   → 포스터 한 장의 랜덤 디자인 파라미터
@@ -20,6 +20,7 @@ src/device.js      → 기기 티어(ultra / apple / default)별 파티클 간�
 src/camera.js, src/gesture.js, src/util.js
 vendor/mediapipe/  → tasks-vision.js(MediaPipe 0.10.33, 원래 Vite 빌드에서 추출) + WASM 런타임
 models/            → gesture_recognizer.task
+fonts/             → Schibsted Grotesk(o5102o.com과 같은 서체, 라틴 서브셋)
 ```
 
 React/Vite 시절의 소스는 `54a23d4`, 미니파이드 번들은 `69a9e9c`까지의 히스토리에 남아 있다.
@@ -30,6 +31,7 @@ React/Vite 시절의 소스는 `54a23d4`, 미니파이드 번들은 `69a9e9c`까
 - **시뮬레이션 속도**: 물리·배경 페이드는 60Hz 기준 스텝. 프레임 간격의 이동 평균이 15ms 이상(~66Hz 이하)이면 타임스탬프가 흔들려도 매 프레임 1스텝(따라잡기 없음), 그보다 빠른 화면(75–144Hz)은 누적 시간으로 스텝을 초당 ~60회로 맞추고 그 사이 프레임은 그리지 않는다
 - **카메라 복구**: 메타데이터를 10초 안에 못 받으면 실패로 본다. 트랙이 끊기면 3초마다 다시 연결하고, 숨겨졌다 돌아온 페이지에서는 죽은 트랙을 다시 연결하거나 멈춘 비디오를 다시 재생한다. 손 인식이 10회 연속 실패하면 인식을 끈다. 0.5초 넘게 새 프레임이 없으면 손 위치를 지운다
 - **캡션**: 첫 단어 박스 색을 배경으로 쓰고, 글자색은 그 배경과 대비가 충분한 색(`readableTextColor`)으로 고른다
+- **스플래시·오류 화면**: o5102o.com 문서 페이지와 같은 모양(`#0a0a0b` 배경, 좌상단 정렬, `>` 프롬프트 줄, `[RETRY]` 라벨). 오류 화면 맨 아래에 원래 오류 이름을 흐리게 보여준다
 - **키오스크**: `?kiosk=1`이면 하단 캡션과 커서를 숨기고 화면 꺼짐을 막는다
 - **손 인식**: 새 카메라 프레임이 있을 때만 실행(`requestVideoFrameCallback`, 없으면 31ms 간격). `gesture.js`는 동적 import로 카메라 권한을 기다리는 동안 미리 로드하고, GPU 실패 시 CPU로 재시도한다. 로드·실행이 실패해도 포스터는 손 없이 계속 돈다
 - **좌표 매핑**: 영상을 화면 비율에 맞춰 중앙 크롭(`object-fit: cover`와 동일)하고 좌우 반전해 랜드마크를 화면 좌표로 바꾼다
@@ -42,7 +44,7 @@ React/Vite 시절의 소스는 `54a23d4`, 미니파이드 번들은 `69a9e9c`까
 - **캔버스는 불투명**(`alpha: false`, WebGL·2D 모두). 투명하면 아래 숨겨진 video가 비친다. 배경색은 팔레트 색 × `backgroundAlpha`(0.08–0.18)라서 실제로는 검정에 가깝게 어둡다
 - **셰이더 정밀도**: `pointSize` uniform은 VS/FS 모두 `mediump`여야 한다. 다르면 프로그램 링크가 실패하고 2D 폴백으로 떨어진다
 - **소수 파티클 간격**: 샘플링 좌표는 픽셀 인덱스를 계산하기 전에 `| 0`으로 내림해야 한다
-- **캐시**: `/vendor/*`, `/models/*`는 `immutable`이므로 내용을 바꿀 때는 파일명도 바꾼다. 나머지(HTML, `src/`, `style.css`)는 Cloudflare Pages 기본값(`max-age=0, must-revalidate`)이라 수정 후 그대로 배포하면 된다
+- **캐시**: `/vendor/*`, `/models/*`, `/fonts/*`는 `immutable`이므로 내용을 바꿀 때는 파일명도 바꾼다. 나머지(HTML, `src/`, `style.css`)는 Cloudflare Pages 기본값(`max-age=0, must-revalidate`)이라 수정 후 그대로 배포하면 된다
 
 ## 배포
 

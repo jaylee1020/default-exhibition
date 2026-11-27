@@ -1,6 +1,6 @@
 import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
-import { hideSplash, showCameraError, showCaption } from './ui.js';
+import { hideSplash, showCameraError, showCaption, showStartupError } from './ui.js';
 import { viewportSize } from './util.js';
 
 const NEXT_POSTER_KEYS = new Set([' ', 'Enter', 'ArrowRight']);
@@ -234,7 +234,9 @@ async function boot() {
     await startCamera(video);
   } catch (error) {
     recognizerReady.then((recognizer) => recognizer?.close());
-    throw error;
+    console.error(error);
+    showCameraError(error);
+    return;
   }
 
   const size = viewportSize();
@@ -246,5 +248,5 @@ async function boot() {
 
 boot().catch((error) => {
   console.error(error);
-  showCameraError(error);
+  showStartupError(error);
 });
