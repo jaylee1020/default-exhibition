@@ -1,99 +1,57 @@
 # CLAUDE.md — default-exhibition
 
-웹캠 손 인식 파티클 포스터 전시 앱. 정적 사이트(빌드 시스템 없음), Cloudflare Pages로 `default.o5102o.com`에 배포.
+웹캠 손 인식 파티클 포스터 전시 앱. 빌드 단계가 없는 정적 사이트(브라우저 네이티브 ES 모듈)이고, Cloudflare Pages로 `default.o5102o.com`에 배포한다.
 원래 `jaylee1020/o5102o.com` 저장소의 `default/` 폴더였고, 히스토리를 유지한 채 분리했다.
 
 ## 구조
 
 ```
-assets/            → 번들 JS/CSS (Vite 빌드 결과물, 소스 없음)
-models/            → MediaPipe 모델 (gesture_recognizer.task 사용, selfie_segmenter.tflite는 현재 미사용)
-vendor/mediapipe/  → MediaPipe WASM 런타임 (오프라인용)
-_headers           → 캐시/보안 헤더 (Cloudflare Pages 포맷)
+index.html, style.css
+src/main.js        → 부팅, 프레임 루프(새 카메라 프레임 판정, ✌️ 판정), 키보드, 리사이즈
+src/ui.js          → 캡션, 스플래시, 카메라 오류 화면
+src/engine.js      → 포스터 교체(12초)·배경 페이드·손 좌표 매핑을 묶는 엔진
+src/particles.js   → 파티클 생성, 포스터 간 모핑, 물리(스프링 + 손 반발)
+src/variation.js   → 포스터 한 장의 랜덤 디자인 파라미터
+src/poster.js      → 단어 박스 레이아웃, 오프스크린 래스터 → 파티클 샘플링
+src/content.js     → 포스터 원문 텍스트와 발췌
+src/renderers.js   → WebGL 렌더러(gl.POINTS 한 번)와 Canvas 2D 폴백, 캔버스 크기 관리
+src/palette.js     → WCAG 대비 기반 팔레트
+src/device.js      → 기기 티어(ultra / apple / default)별 파티클 간격·반지름·반발 설정
+src/camera.js, src/gesture.js, src/util.js
+vendor/mediapipe/  → tasks-vision.js(MediaPipe 0.10.33, 원래 Vite 빌드에서 추출) + WASM 런타임
+models/            → gesture_recognizer.task
 ```
 
-### 핵심 구조
-- **소스 파일 없음** — `src/`는 빌드 후 삭제됨. 원본 소스는 git 히스토리 `54a23d4` 커밋에만 존재
-- **번들 직접 수정** — `assets/index-*.js`를 직접 편집해야 함 (미니파이드)
-- 원본 소스 참조: `git show 54a23d4:src/lib/particlePoster.js`
+React/Vite 시절의 소스는 `54a23d4`, 미니파이드 번들은 `69a9e9c`까지의 히스토리에 남아 있다.
 
-### 미니파이드 함수명 매핑
-| 원본 | 미니파이드 | 설명 |
-|---|---|---|
-| `makeVariation` | `Fh` | 변형 파라미터 생성 (폰트, 색상, 간격 등) |
-| `renderVariationToParticles` | `$h` | 텍스트→파티클 변환 (offscreen canvas 샘플링) |
-| `createParticlePosterEngine` | `e5` | 파티클 엔진 팩토리 (물리/렌더링 루프) |
-| `buildWordLayouts` | `qv` | 텍스트 박스 레이아웃 계산 |
-| `wrapWords` | `Qv` | 줄바꿈 처리 |
-| `generatePalette` | `Hv` | WCAG 기반 색상 팔레트 생성 |
-| `getOffscreen` | `Zv` | 오프스크린 캔버스 싱글턴 |
-| `drawRoundRect` | `Jv` | 라운드 사각형 경로 |
-| `drawSpacedText` | `Xv` | 자간 적용 텍스트 렌더링 |
-| `parseHexToRGB` | `ua` | 16진수→RGB 배열 |
-| `lerpColor` | `Gv` | 색상 보간 |
-| `clamp` | `Go` | 값 범위 제한 |
-| `randomFrom` | `aa` | 배열에서 랜덤 선택 |
-| `randomInt` | `dn` | 정수 랜덤 |
-| `randomFloat` | `no` | 실수 랜덤 |
-| `lerp` | `Pe` | 선형 보간 |
-| `getScreenScale` | `Z3` | 화면 크기 기반 스케일 계수 |
-| App 컴포넌트 | `t5` | React 앱 루트 (카메라, 손 인식, 파티클) |
-| `createMosaicCompositor` | `zv` | 아스키 아트 합성기 (**미사용** — 아래 참고) |
+## 동작
 
-### Apple Silicon 최적화 (현재 적용됨)
-- WebGL `UNMASKED_RENDERER_WEBGL`로 Apple GPU 감지
-- `hardwareConcurrency`로 코어 수 기반 티어 분류:
-  - **ultra**: M칩 8코어+ (간격 0.85-1.55, 반발 190px)
-  - **high**: Apple 그 외 (간격 0.9-1.7, 반발 180px)
-  - **default**: 비-Apple (간격 1.5-2.5, 반발 140px)
-  - 간격은 짧은 변 기준(≤375/≤480/≤768/≤1024/그 이상). 모바일·태블릿은 예전보다 촘촘(파티클 약 2배), 데스크톱은 그대로
-- 전역 변수: `window.__APPLE_SILICON`, `window.__PERF_TIER`
+- **다음 포스터**: Space / Enter / →, 또는 ✌️ 0.2초 유지(시간 기준, 쿨다운 3초). `F` 또는 화면 클릭은 전체화면(카메라 허용 전에도 동작)
+- **시뮬레이션 속도**: 물리·배경 페이드는 60Hz 기준 스텝. 프레임 간격의 이동 평균이 15ms 이상(~66Hz 이하)이면 타임스탬프가 흔들려도 매 프레임 1스텝(따라잡기 없음), 그보다 빠른 화면(75–144Hz)은 누적 시간으로 스텝을 초당 ~60회로 맞추고 그 사이 프레임은 그리지 않는다
+- **카메라 복구**: 메타데이터를 10초 안에 못 받으면 실패로 본다. 트랙이 끊기면 3초마다 다시 연결하고, 숨겨졌다 돌아온 페이지에서는 죽은 트랙을 다시 연결하거나 멈춘 비디오를 다시 재생한다. 손 인식이 10회 연속 실패하면 인식을 끈다. 0.5초 넘게 새 프레임이 없으면 손 위치를 지운다
+- **캡션**: 첫 단어 박스 색을 배경으로 쓰고, 글자색은 그 배경과 대비가 충분한 색(`readableTextColor`)으로 고른다
+- **키오스크**: `?kiosk=1`이면 하단 캡션과 커서를 숨기고 화면 꺼짐을 막는다
+- **손 인식**: 새 카메라 프레임이 있을 때만 실행(`requestVideoFrameCallback`, 없으면 31ms 간격). `gesture.js`는 동적 import로 카메라 권한을 기다리는 동안 미리 로드하고, GPU 실패 시 CPU로 재시도한다. 로드·실행이 실패해도 포스터는 손 없이 계속 돈다
+- **좌표 매핑**: 영상을 화면 비율에 맞춰 중앙 크롭(`object-fit: cover`와 동일)하고 좌우 반전해 랜드마크를 화면 좌표로 바꾼다
+- **기기 티어**: WebGL 렌더러 문자열과 iOS 여부로 Apple 기기를 감지하고, 8코어 이상이면 ultra. Apple GPU일수록 파티클을 촘촘하게, 반발을 넓고 강하게 준다
+- **탭 숨김**: `document.hidden`이면 12초 교체를 건너뛴다
+- **리사이즈**: 150ms 디바운스, 크기가 실제로 바뀌었을 때만 포스터를 다시 만든다(모바일 주소창 resize 폭주 대응)
 
-### 프레임 게이팅 최적화 (현재 적용됨)
-- **비디오 프레임 게이팅**: `requestVideoFrameCallback`(폴백: rAF 타임스탬프 31ms 스로틀)으로 새 카메라 프레임이 있을 때만 제스처(손) 인식 실행 (`_nfF`, `_rvfc`, `_vfc` 변수)
-- **WebGL 파티클 렌더러**: `e5`가 `webgl` 컨텍스트로 `gl.POINTS` 한 번에 그림(원형 AA는 프래그먼트 셰이더). 위치는 매 프레임 Float32Array로 업로드, 색은 `n.particles` 배열이 바뀔 때만 업로드. WebGL 사용 시 색 정렬(`_glOn`) 생략. 셰이더 링크 실패 시 캔버스를 교체하고 기존 2D arc 경로로 폴백. 컨텍스트 손실/복구 처리 포함
-  - 셰이더 uniform 정밀도는 VS/FS가 같아야 함(`uniform mediump float S`) — 다르면 링크 실패
-  - 배경은 기존 2D 결과와 동일하게 `clearColor = bg * trailAlpha` (alpha:false 캔버스에 clearRect→검정 위에 반투명 fill 하던 결과)
-- **파티클 스킵 없음**: FPS 거버너가 `setParticleSkip`을 불러도 무시(no-op) — 파티클을 솎아내지 않음
-- **모자이크/세그멘테이션 제거**: 파티클 캔버스가 불투명이라 그 아래 아스키 모자이크 레이어는 원래 화면에 보이지 않았음. 그런데 프레임당 수십~수백 ms를 쓰고 있었으므로 `zv`·`Mv` 초기화와 `segmentation-layer` 캔버스를 제거(코드는 번들에 남아 있음)
-- **카메라 720p**: 카메라는 손 인식에만 쓰이므로 1280×720@30 요청 (손바닥 검출 입력이 192px라 그 이상은 낭비). 숨겨진 video의 CSS filter도 제거
-- **파티클 루프**: `forEach` 클로저 → 인덱스 for 루프, 반발 강도 상수 호이스팅
-- **백그라운드 탭**: `document.hidden`이면 12초 변형 재생성 스킵
-- **손 반발 컬링**: 랜드마크 바운딩 박스(+반발 반경 `zl`) 밖 파티클은 랜드마크 루프를 건너뜀 (결과 동일)
-- **FPS 거버너 갭 무시**: 2.5초 이상 프레임 공백(탭 복귀)은 저FPS로 판정하지 않음
-- **리사이즈 디바운스**: 150ms, 크기 변화 없으면 무시 (모바일 주소창 resize 폭주로 포스터가 리셋되던 문제)
+## 주의사항
 
-### 화면 매핑 / 조작 (현재 적용됨)
-- **커버 크롭**: 비디오를 화면 비율에 맞춰 중앙 크롭(`object-fit: cover`와 동일)해서 손 랜드마크(`bv(hands, size, videoWidth, videoHeight)`)에 적용 (모자이크 `s4`에도 같은 크롭 코드가 있음). 예전엔 세로 화면에서 영상이 찌그러지고 손 위치가 어긋났음
-- **다음 포스터**: 엔진 `next()` = 변형 재생성 + 12초 타이머 재시작. 트리거: Space/Enter/→ 키, ✌️(Victory) 제스처 약 0.2초 유지(쿨다운 3초). `F` 키는 전체화면
-- **카메라 오류**: `NotAllowedError`/`NotFoundError`/`NotReadableError` 별로 다른 안내 문구
-
-### 중요 주의사항
-
-**⚠️ 캐시 버스팅 필수**: `_headers`에서 `/assets/*`가 `max-age=31536000, immutable`로 설정됨. 번들 수정 시 **반드시 파일명을 변경**해야 CDN 캐시가 갱신됨.
-```bash
-# 파일명 변경 절차
-NEW_HASH=$(md5sum assets/index-OLD.js | cut -c1-8)
-mv assets/index-OLD.js "assets/index-${NEW_HASH}.js"
-# index.html의 preload, stylesheet, script 참조도 모두 업데이트
-```
-
-**⚠️ 소수점 particleSpacing**: pixel index 계산 시 반드시 `|0`으로 floor 처리 필요.
-```javascript
-// 올바른: ((g|0)*r+(y|0))*4
-// 잘못된: (g*r+y)*4  ← 소수점 spacing에서 엉뚱한 픽셀 참조
-```
-
-**⚠️ Canvas alpha**: 파티클 캔버스는 `alpha:false`(WebGL·2D 폴백 모두) 유지. 투명이면 아래 video/배경이 비침.
+- **캔버스는 불투명**(`alpha: false`, WebGL·2D 모두). 투명하면 아래 숨겨진 video가 비친다. 배경색은 팔레트 색 × `backgroundAlpha`(0.08–0.18)라서 실제로는 검정에 가깝게 어둡다
+- **셰이더 정밀도**: `pointSize` uniform은 VS/FS 모두 `mediump`여야 한다. 다르면 프로그램 링크가 실패하고 2D 폴백으로 떨어진다
+- **소수 파티클 간격**: 샘플링 좌표는 픽셀 인덱스를 계산하기 전에 `| 0`으로 내림해야 한다
+- **캐시**: `/vendor/*`, `/models/*`는 `immutable`이므로 내용을 바꿀 때는 파일명도 바꾼다. 나머지(HTML, `src/`, `style.css`)는 Cloudflare Pages 기본값(`max-age=0, must-revalidate`)이라 수정 후 그대로 배포하면 된다
 
 ## 배포
 
-- **호스팅**: Cloudflare Pages (정적), 빌드 명령 없음, 출력 디렉터리 `/`
-- **도메인**: default.o5102o.com
-- **HTML 캐시**: `max-age=0, must-revalidate` / **Assets 캐시**: `immutable` (파일명 해시로 버전 관리)
+Cloudflare Pages(정적), 빌드 명령 없음, 출력 디렉터리 `/`. 캐시·보안 헤더는 `_headers`.
 
 ## 로컬 실행
 
 ```bash
 python3 -m http.server 8082
 ```
+
+카메라는 secure context에서만 동작하므로 `localhost`로 연다.

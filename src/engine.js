@@ -1,0 +1,170 @@
+// Poster engine: owns the particles, swaps in a new poster every POSTER_INTERVAL (or on
+// next()), and lets tracked hands push particles around.
+
+import { tier } from './device.js';
+import { hexToRgb } from './palette.js';
+import { morphParticles, stepParticles } from './particles.js';
+import { renderPosterParticles } from './poster.js';
+import { createRenderer } from './renderers.js';
+import { makeVariation } from './variation.js';
+
+const POSTER_INTERVAL = 12000; // ms
+const BACKGROUND_FADE_STEP = 0.008; // per step: a fade takes ~2 s
+const FADE_HIGHLIGHT = 0.08; // extra background brightness at the start of a fade
+
+// The simulation is tuned per step at 60 Hz. Displays at ~60 Hz or slower step every frame,
+// however jittery their timestamps. Faster displays (75–144 Hz) would run it too fast, so
+// there steps are paced by accumulated time to ~60 per second and frames in between are skipped.
+const STEP_INTERVAL = 1000 / 60; // ms
+const FAST_DISPLAY_FRAME = 15; // ms; an average frame shorter than this means a >66 Hz display
+const FRAME_SMOOTHING = 0.1; // weight of the newest frame in the running average
+const MAX_FRAME_SAMPLE = 100; // ms; longer gaps (hidden tab, jank) don't count toward the average
+const STEP_EARLY_SLACK = 0.5; // ms; lets a step land on a frame that arrives a hair early
+
+/**
+ * Maps normalized hand landmarks to CSS pixels. The camera image is mirrored and cropped to
+ * the screen's aspect ratio like `object-fit: cover`, so landmarks get the same crop.
+ */
+function landmarksToScreen(hands, { width, height }, videoWidth, videoHeight) {
+  let visibleW = 1;
+  let visibleH = 1;
+  let cropX = 0;
+  let cropY = 0;
+
+  if (videoWidth && videoHeight) {
+    const scale = Math.max(width / videoWidth, height / videoHeight);
+    visibleW = Math.min(1, width / scale / videoWidth);
+    visibleH = Math.min(1, height / scale / videoHeight);
+    cropX = (1 - visibleW) / 2;
+    cropY = (1 - visibleH) / 2;
+  }
+
+  return hands.flat().map((landmark) => ({
+    x: ((1 - landmark.x - cropX) / visibleW) * width,
+    y: ((landmark.y - cropY) / visibleH) * height
+  }));
+}
+
+/** Background color that cross-fades between posters. */
+function createBackgroundFade() {
+  let from = [0, 0, 0];
+  let to = [0, 0, 0];
+  let progress = 1;
+
+  const current = () => from.map((channel, i) => Math.round(channel + (to[i] - channel) * progress));
+
+  return {
+    jumpTo(rgb) {
+      from = to = rgb;
+      progress = 1;
+    },
+    fadeTo(rgb) {
+      from = current();
+      to = rgb;
+      progress = 0;
+    },
+    /** Advances one frame and returns the color dimmed towards black by `alpha`. */
+    next(alpha) {
+      progress = Math.min(1, progress + BACKGROUND_FADE_STEP);
+      const dim = alpha + FADE_HIGHLIGHT * (1 - progress);
+      return current().map((channel) => channel * dim);
+    }
+  };
+}
+
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {{ width: number, height: number }} size initial viewport size in CSS px
+ * @param {(poster: { text: string, palette: object, borderRadius: number }) => void} onPosterChange
+ */
+export function createPosterEngine(canvas, size, onPosterChange) {
+  const renderer = createRenderer(canvas);
+  const background = createBackgroundFade();
+
+  let viewport = size;
+  let variation = null;
+  let particles = [];
+  let repellers = [];
+  let timer = 0;
+  let lastTimestamp = null;
+  let averageFrame = STEP_INTERVAL; // ms, running average of the display's frame interval
+  let pendingTime = 0; // ms owed to the simulation on fast displays, capped so it never bursts
+
+  function show(nextVariation, nextParticles) {
+    variation = nextVariation;
+    particles = nextParticles;
+    const { text, palette, borderRadius } = variation;
+    onPosterChange({ text, palette, borderRadius });
+  }
+
+  function restartTimer() {
+    clearInterval(timer);
+    timer = setInterval(morphToNewPoster, POSTER_INTERVAL);
+  }
+
+  /** Morphs the current particles into a fresh poster. */
+  function morphToNewPoster() {
+    if (document.hidden) return;
+    const next = makeVariation(viewport);
+    const center = { x: viewport.width / 2, y: viewport.height / 2 };
+    background.fadeTo(hexToRgb(next.palette.canvas));
+    show(next, morphParticles(particles, renderPosterParticles(viewport, next), center));
+  }
+
+  /** Resizes the canvas and starts over with a fresh poster. */
+  function resize(nextSize) {
+    viewport = nextSize;
+    renderer.resize(viewport);
+    const next = makeVariation(viewport);
+    background.jumpTo(hexToRgb(next.palette.canvas));
+    show(next, renderPosterParticles(viewport, next));
+    // Resizing clears the canvas backing store, so draw on the very next frame.
+    pendingTime = STEP_INTERVAL;
+    restartTimer();
+  }
+
+  resize(size);
+
+  return {
+    resize,
+
+    /** Shows the next poster now and restarts the countdown. */
+    next() {
+      morphToNewPoster();
+      restartTimer();
+    },
+
+    /**
+     * @param hands normalized landmarks per hand, as returned by the gesture recognizer
+     * @param videoWidth, videoHeight intrinsic size of the camera frame
+     */
+    setHands(hands, videoWidth, videoHeight) {
+      repellers = hands.length > 0 ? landmarksToScreen(hands, viewport, videoWidth, videoHeight) : [];
+    },
+
+    clearHands() {
+      repellers = [];
+    },
+
+    /**
+     * Advances and draws one frame, or does nothing if it is too soon for the next step.
+     * `timestamp` is the requestAnimationFrame time in ms.
+     */
+    update(timestamp) {
+      const elapsed = lastTimestamp === null ? STEP_INTERVAL : Math.max(0, timestamp - lastTimestamp);
+      lastTimestamp = timestamp;
+      if (elapsed > 0 && elapsed < MAX_FRAME_SAMPLE) {
+        averageFrame += (elapsed - averageFrame) * FRAME_SMOOTHING;
+      }
+
+      if (averageFrame < FAST_DISPLAY_FRAME) {
+        pendingTime = Math.min(pendingTime + elapsed, STEP_INTERVAL * 2);
+        if (pendingTime < STEP_INTERVAL - STEP_EARLY_SLACK) return; // canvas keeps the last frame
+        pendingTime -= STEP_INTERVAL;
+      }
+
+      stepParticles(particles, timestamp / 1000, repellers, tier);
+      renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha));
+    }
+  };
+}

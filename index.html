@@ -5,129 +5,56 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
     <meta name="color-scheme" content="dark" />
+    <title>default</title>
 
-    <!-- iOS PWA -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="default" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
 
-    <!-- Android PWA -->
-    <link rel="manifest" href="/manifest.json" />
-    <meta name="mobile-web-app-capable" content="yes" />
-
-    <!-- Favicon -->
-    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
-
-    <!-- Critical: preload JS module + smallest model first -->
-    <link rel="modulepreload" href="/assets/index-688b2caf.js" crossorigin />
-
-    <!-- Non-critical: prefetch large resources in background -->
-    <link rel="prefetch" href="/models/gesture_recognizer.task" />
-    <link rel="prefetch" href="/vendor/mediapipe/wasm/vision_wasm_internal.wasm" />
-
-    <!-- OG / Twitter -->
     <meta property="og:type" content="website" />
     <meta property="og:title" content="default" />
     <meta property="og:description" content="Webcam particle poster experience" />
-    <meta property="og:image" content="/icon-512.png" />
+    <meta property="og:url" content="https://default.o5102o.com/" />
+    <meta property="og:image" content="https://default.o5102o.com/icon-512.png" />
     <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="default" />
-    <meta name="twitter:description" content="Webcam particle poster experience" />
-    <meta name="twitter:image" content="/icon-512.png" />
 
-    <title>default</title>
-    <link rel="stylesheet" crossorigin href="/assets/index-3ef8e57f.css" />
-    <script type="module" crossorigin src="/assets/index-688b2caf.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/src/main.js"></script>
+    <!-- Start fetching the hand-tracking runtime while the camera permission prompt is up. -->
+    <link rel="modulepreload" href="/vendor/mediapipe/tasks-vision.js" />
+    <link rel="prefetch" href="/models/gesture_recognizer.task" />
+    <link rel="prefetch" href="/vendor/mediapipe/wasm/vision_wasm_internal.wasm" />
   </head>
   <body>
-    <div id="root"></div>
+    <main class="app-shell">
+      <video class="camera" autoplay muted playsinline></video>
+      <canvas class="poster"></canvas>
+      <p class="caption" hidden></p>
+    </main>
 
-    <!-- Splash screen with loading stages -->
-    <div id="splash" style="position:fixed;inset:0;z-index:9998;background:#000;color:#fff;font-family:system-ui,sans-serif;display:grid;place-items:center">
-      <div style="text-align:center">
-        <div style="width:28px;height:28px;border:2px solid rgba(255,255,255,.1);border-top-color:rgba(255,255,255,.8);border-radius:50%;margin:0 auto 14px;animation:spin .7s linear infinite"></div>
-        <p id="splash-status" style="font-size:13px;opacity:.5;margin:0;transition:opacity .3s">로딩 중...</p>
+    <div id="splash" class="overlay">
+      <div>
+        <div class="spinner"></div>
+        <p class="splash-status">카메라 연결 중…</p>
       </div>
     </div>
 
-    <style>
-      @keyframes spin{to{transform:rotate(360deg)}}
-      #root:not(:empty) ~ #splash{display:none!important}
-    </style>
-
-    <!-- Camera error overlay -->
-    <div id="camera-error" style="display:none;position:fixed;inset:0;z-index:9999;background:#000;color:#fff;font-family:system-ui,sans-serif;place-items:center">
-      <div style="text-align:center;padding:24px;max-width:360px">
-        <div style="font-size:40px;margin-bottom:14px;opacity:.7">&#x1F4F7;</div>
-        <h2 id="error-title" style="margin:0 0 8px;font-size:17px;font-weight:700"></h2>
-        <p id="error-msg" style="margin:0 0 18px;font-size:13px;opacity:.6;line-height:1.5"></p>
-        <button onclick="location.reload()" style="padding:9px 22px;border:1px solid rgba(255,255,255,.2);border-radius:8px;background:transparent;color:#fff;font-size:13px;cursor:pointer;transition:border-color .15s">다시 시도</button>
+    <div id="camera-error" class="overlay" hidden>
+      <div class="error-box">
+        <div class="error-icon" aria-hidden="true">&#x1F4F7;</div>
+        <h2 id="error-title"></h2>
+        <p id="error-message"></p>
+        <button id="retry" type="button">다시 시도</button>
       </div>
     </div>
 
-    <script>
-      (function() {
-        var el = document.getElementById('camera-error');
-        var title = document.getElementById('error-title');
-        var msg = document.getElementById('error-msg');
-        var splash = document.getElementById('splash-status');
-
-        function show(t, m) {
-          title.textContent = t;
-          msg.textContent = m;
-          el.style.display = 'grid';
-        }
-
-        // Offline detection
-        if (!navigator.onLine) {
-          splash.textContent = '오프라인 — 캐시된 리소스로 시도 중...';
-        }
-
-        // Loading stage hints
-        var stages = ['모델 준비 중...', '카메라 연결 중...', '거의 다 됐어요...'];
-        var i = 0;
-        var stageTimer = setInterval(function() {
-          if (i < stages.length) {
-            splash.textContent = stages[i++];
-          } else {
-            clearInterval(stageTimer);
-          }
-        }, 2000);
-
-        // Clean up timer when app loads
-        var observer = new MutationObserver(function() {
-          var root = document.getElementById('root');
-          if (root && root.children.length > 0) {
-            clearInterval(stageTimer);
-            observer.disconnect();
-          }
-        });
-        observer.observe(document.getElementById('root'), { childList: true });
-
-        // Camera capability check
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          clearInterval(stageTimer);
-          show('카메라를 사용할 수 없습니다', '이 브라우저는 카메라 기능을 지원하지 않습니다. Safari 또는 Chrome으로 열어주세요.');
-          return;
-        }
-
-        // Camera permission check
-        if (navigator.permissions) {
-          navigator.permissions.query({ name: 'camera' }).then(function(result) {
-            if (result.state === 'denied') {
-              clearInterval(stageTimer);
-              show('카메라 접근이 차단되었습니다', '설정 > Safari > 카메라 에서 권한을 허용한 후 새로고침 해주세요.');
-            }
-          }).catch(function() {});
-        }
-
-        // Memory pressure warning (Safari)
-        if (navigator.deviceMemory && navigator.deviceMemory < 4) {
-          console.warn('[default] Low memory device detected:', navigator.deviceMemory + 'GB');
-        }
-      })();
-    </script>
-    <noscript>JavaScript is required to run this app.</noscript>
+    <noscript>
+      <style>#splash { display: none; }</style>
+      <div class="overlay"><p>JavaScript is required to run this app.</p></div>
+    </noscript>
   </body>
 </html>

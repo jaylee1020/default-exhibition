@@ -1,0 +1,244 @@
+// Particle renderers. WebGL draws every particle in one gl.POINTS call; Canvas 2D is the
+// fallback when WebGL is unavailable. Both canvases are opaque (alpha: false) so the hidden
+// camera video underneath never shows through.
+//
+// Shared interface:
+//   resize({ width, height })            size the canvas in CSS px (backing store uses DPR ≤ 2)
+//   draw(particles, radius, background)  positions in CSS px, background as [r, g, b] 0–255
+
+const MAX_DEVICE_PIXEL_RATIO = 2;
+const CONTEXT_OPTIONS = { alpha: false, desynchronized: true };
+
+const VERTEX_SHADER = `
+attribute vec2 position;
+attribute vec3 color;
+uniform vec2 viewport;
+uniform mediump float pointSize;
+varying vec3 vColor;
+
+void main() {
+  gl_Position = vec4(position.x / viewport.x * 2.0 - 1.0, 1.0 - position.y / viewport.y * 2.0, 0.0, 1.0);
+  gl_PointSize = pointSize;
+  vColor = color;
+}`;
+
+// Antialiased round points with premultiplied color. `pointSize` must be declared with the
+// same precision in both shaders (mediump) or the program fails to link.
+const FRAGMENT_SHADER = `
+precision mediump float;
+uniform mediump float pointSize;
+uniform float radius;
+varying vec3 vColor;
+
+void main() {
+  float dist = length(gl_PointCoord - 0.5) * pointSize;
+  float coverage = clamp(radius - dist + 0.5, 0.0, 1.0);
+  if (coverage <= 0.0) discard;
+  gl_FragColor = vec4(vColor * coverage, coverage);
+}`;
+
+/** Sizes `canvas` for `size` in CSS px and returns the device pixel ratio used. */
+function sizeCanvas(canvas, { width, height }) {
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  return dpr;
+}
+
+function createProgram(gl) {
+  const program = gl.createProgram();
+  const shaders = [];
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, VERTEX_SHADER],
+    [gl.FRAGMENT_SHADER, FRAGMENT_SHADER]
+  ]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    shaders.push(shader);
+  }
+  gl.linkProgram(program);
+  for (const shader of shaders) gl.deleteShader(shader);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error(`WebGL program failed to link: ${gl.getProgramInfoLog(program)}`);
+  }
+  return program;
+}
+
+function packColors(particles) {
+  const colors = new Uint8Array(particles.length * 3);
+  particles.forEach(({ color }, i) => {
+    colors[i * 3] = color >> 16;
+    colors[i * 3 + 1] = (color >> 8) & 255;
+    colors[i * 3 + 2] = color & 255;
+  });
+  return colors;
+}
+
+function createWebGLRenderer(canvas) {
+  const gl = canvas.getContext('webgl', {
+    ...CONTEXT_OPTIONS,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    powerPreference: 'high-performance'
+  });
+  if (!gl) return null;
+
+  let resources;
+  let positions = new Float32Array(0);
+  let colorsUploadedFor = null; // colors only change when the engine swaps the particle array
+  let dpr = 1;
+
+  function init() {
+    const program = createProgram(gl);
+    resources = {
+      program,
+      viewport: gl.getUniformLocation(program, 'viewport'),
+      pointSize: gl.getUniformLocation(program, 'pointSize'),
+      radius: gl.getUniformLocation(program, 'radius'),
+      position: gl.getAttribLocation(program, 'position'),
+      color: gl.getAttribLocation(program, 'color'),
+      positionBuffer: gl.createBuffer(),
+      colorBuffer: gl.createBuffer()
+    };
+    colorsUploadedFor = null;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  try {
+    init();
+  } catch (error) {
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    throw error;
+  }
+  canvas.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault();
+    resources = null;
+    colorsUploadedFor = null;
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    try {
+      init();
+    } catch (error) {
+      resources = null;
+      console.error(error);
+    }
+  });
+
+  function uploadPositions(particles) {
+    if (positions.length < particles.length * 2) positions = new Float32Array(particles.length * 2 + 4096);
+    for (let i = 0; i < particles.length; i++) {
+      positions[i * 2] = particles[i].x;
+      positions[i * 2 + 1] = particles[i].y;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, resources.positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, positions.subarray(0, particles.length * 2), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(resources.position);
+    gl.vertexAttribPointer(resources.position, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  function bindColors(particles) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, resources.colorBuffer);
+    if (particles !== colorsUploadedFor) {
+      gl.bufferData(gl.ARRAY_BUFFER, packColors(particles), gl.STATIC_DRAW);
+      colorsUploadedFor = particles;
+    }
+    gl.enableVertexAttribArray(resources.color);
+    gl.vertexAttribPointer(resources.color, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+  }
+
+  return {
+    resize(size) {
+      dpr = sizeCanvas(canvas, size);
+    },
+
+    draw(particles, radius, background) {
+      if (!resources || gl.isContextLost() || canvas.width === 0 || canvas.height === 0) return;
+
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(background[0] / 255, background[1] / 255, background[2] / 255, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (particles.length === 0) return;
+
+      const radiusPx = radius * dpr;
+      gl.useProgram(resources.program);
+      gl.uniform2f(resources.viewport, canvas.width / dpr, canvas.height / dpr);
+      gl.uniform1f(resources.radius, radiusPx);
+      gl.uniform1f(resources.pointSize, Math.ceil(radiusPx * 2 + 2));
+      uploadPositions(particles);
+      bindColors(particles);
+      gl.drawArrays(gl.POINTS, 0, particles.length);
+    }
+  };
+}
+
+function createCanvas2DRenderer(canvas) {
+  const ctx = canvas.getContext('2d', CONTEXT_OPTIONS);
+  let size = { width: 0, height: 0 };
+  let sortedFor = null;
+  let byColor = []; // same particles sorted by color, so each color is a single fill()
+  const cssColors = new Map(); // antialiased edges yield many distinct colors; build each once
+
+  const toCss = (color) => {
+    let css = cssColors.get(color);
+    if (!css) {
+      css = `#${color.toString(16).padStart(6, '0')}`;
+      cssColors.set(color, css);
+    }
+    return css;
+  };
+
+  return {
+    resize(nextSize) {
+      size = nextSize;
+      const dpr = sizeCanvas(canvas, size);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    },
+
+    draw(particles, radius, background) {
+      ctx.fillStyle = `rgb(${background.map(Math.round).join(',')})`;
+      ctx.fillRect(0, 0, size.width, size.height);
+
+      if (particles !== sortedFor) {
+        byColor = particles.slice().sort((a, b) => a.color - b.color);
+        sortedFor = particles;
+        cssColors.clear(); // keep only the current poster's colors, or it grows forever
+      }
+
+      for (let i = 0; i < byColor.length; ) {
+        const color = byColor[i].color;
+        ctx.fillStyle = toCss(color);
+        ctx.beginPath();
+        for (; i < byColor.length && byColor[i].color === color; i++) {
+          const { x, y } = byColor[i];
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+    }
+  };
+}
+
+/**
+ * Returns a WebGL renderer when possible, otherwise a Canvas 2D one. If WebGL setup fails
+ * after a context was created, `canvas` is replaced in the DOM by a fresh copy, because a
+ * canvas that handed out a WebGL context can't provide a 2D one.
+ */
+export function createRenderer(canvas) {
+  try {
+    const renderer = createWebGLRenderer(canvas);
+    if (renderer) return renderer;
+  } catch (error) {
+    console.warn('WebGL renderer unavailable, falling back to Canvas 2D:', error);
+    const fresh = canvas.cloneNode();
+    canvas.replaceWith(fresh);
+    return createCanvas2DRenderer(fresh);
+  }
+  return createCanvas2DRenderer(canvas);
+}
