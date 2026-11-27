@@ -140,8 +140,7 @@ function bindControls(onNext) {
     // Let a focused button (the error screen's retry) handle its own keys.
     if (event.target?.closest?.('button')) return;
     if (NEXT_POSTER_KEYS.has(event.key)) {
-      event.preventDefault();
-      onNext();
+      if (onNext()) event.preventDefault();
     } else if (event.key === 'f' || event.key === 'F') {
       requestFullscreen();
     }
@@ -220,7 +219,11 @@ async function boot() {
   }
 
   let engine = null;
-  bindControls(() => engine?.next());
+  bindControls(() => {
+    if (!engine) return false;
+    engine.next();
+    return true;
+  });
 
   // Load hand tracking while the visitor answers the camera prompt. It is imported lazily so
   // that, if it fails to load, the poster still runs without hands.
@@ -231,8 +234,9 @@ async function boot() {
       return null;
     });
 
+  let stopCamera = null;
   try {
-    await startCamera(video);
+    stopCamera = await startCamera(video);
   } catch (error) {
     recognizerReady.then((recognizer) => recognizer?.close());
     console.error(error);
@@ -240,11 +244,17 @@ async function boot() {
     return;
   }
 
-  const size = viewportSize();
-  engine = createPosterEngine(document.querySelector('.poster'), size, showCaption);
-  hideSplash();
-  watchViewport(engine, size);
-  runFrameLoop(engine, recognizerReady);
+  try {
+    const size = viewportSize();
+    engine = createPosterEngine(document.querySelector('.poster'), size, showCaption);
+    hideSplash();
+    watchViewport(engine, size);
+    runFrameLoop(engine, recognizerReady);
+  } catch (error) {
+    stopCamera();
+    recognizerReady.then((recognizer) => recognizer?.close());
+    throw error;
+  }
 }
 
 // `?debug=1` shows console errors and a live status panel on screen.

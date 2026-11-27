@@ -3,6 +3,18 @@ const METADATA_TIMEOUT = 10000; // ms
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function waitUntilVisible() {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onVisible = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', onVisible);
+      resolve();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+  });
+}
+
 function stopStream(stream) {
   stream?.getTracks?.().forEach((track) => track.stop());
 }
@@ -92,30 +104,52 @@ async function openCamera(video) {
 
 /**
  * Starts the camera and keeps it running for the life of the page: a camera that disconnects
- * is reopened every few seconds, and a video the browser paused while the page was hidden
- * (iOS does this) is resumed. Rejects only if the first start fails.
+ * is reopened every few seconds (pausing while the tab is hidden and resuming immediately on
+ * return), and a video the browser paused while hidden (iOS does this) is resumed. Rejects
+ * only if the first start fails; resolves to a `stop()` cleanup function.
  */
 export async function startCamera(video) {
   let reconnecting = false;
+  let stopped = false;
 
   const reconnectWhenEnded = (stream) => {
+    if (stopped) {
+      stopStream(stream);
+      return;
+    }
     const [track] = stream.getVideoTracks();
     if (!track || track.readyState === 'ended') {
       reconnect();
       return;
     }
-    track.addEventListener('ended', reconnect, { once: true });
+    track.addEventListener('ended', () => reconnect(), { once: true });
   };
 
-  async function reconnect() {
-    if (reconnecting) return;
+  async function reconnect(immediate = false) {
+    if (reconnecting || stopped) return;
     reconnecting = true;
     console.warn('Camera disconnected; reconnecting…');
     try {
-      for (;;) {
-        await sleep(RECONNECT_DELAY);
+      let skipDelay = immediate || document.hidden;
+      while (!stopped) {
+        if (document.hidden) {
+          await waitUntilVisible();
+          if (stopped) return;
+          skipDelay = true;
+        }
+        if (!skipDelay) {
+          await sleep(RECONNECT_DELAY);
+          if (stopped) return;
+          if (document.hidden) continue;
+        }
+        skipDelay = false;
         try {
           const stream = await openCamera(video);
+          if (stopped) {
+            stopStream(stream);
+            if (video.srcObject === stream) video.srcObject = null;
+            return;
+          }
           reconnecting = false;
           reconnectWhenEnded(stream);
           return;
@@ -130,13 +164,21 @@ export async function startCamera(video) {
 
   reconnectWhenEnded(await openCamera(video));
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
+  const onVisibilityChange = () => {
+    if (stopped || document.visibilityState !== 'visible') return;
     const tracks = video.srcObject?.getVideoTracks?.() ?? [];
     if (tracks.length === 0 || tracks.every((track) => track.readyState === 'ended')) {
-      reconnect();
+      reconnect(true);
     } else if (video.paused) {
       video.play().catch(() => {});
     }
-  });
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  return () => {
+    stopped = true;
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    stopStream(video.srcObject);
+    video.srcObject = null;
+  };
 }

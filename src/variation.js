@@ -13,7 +13,7 @@ export function makeVariation({ width, height }) {
   const scaled = (atSmall, atLarge) => Math.round(lerp(atSmall, atLarge, t));
 
   const words = pickExcerpt();
-  // Longer excerpts get smaller type so they still fit.
+  // Longer excerpts narrow the type range (lower max, slightly higher min) so they still fit.
   const lengthBias = (words.length - MIN_EXCERPT_WORDS) / (MAX_EXCERPT_WORDS - MIN_EXCERPT_WORDS);
   const fontMin = Math.round(scaled(24, 36) + lengthBias * lerp(2, 4, t));
   const fontMax = Math.round(scaled(36, 72) - lengthBias * lerp(6, 18, t));
@@ -39,11 +39,6 @@ export function makeVariation({ width, height }) {
     scatterX: width * lerp(0.06, 0.12, t) * scatter,
     scatterY: height * lerp(0.04, 0.1, t) * scatter,
     maxTiltDegrees: lerp(15, 30, t) * tilt,
-
-    showEcho: Math.random() > 0.65,
-    echoCount: randomInt(1, 2),
-    echoSpread: randomFloat(3, lerp(6, 10, t)),
-    echoAlpha: randomFloat(0.06, 0.15),
 
     particleSpacing: particleSpacing(shorter),
     particleRadius: clamp(lerp(1, 2, t) + randomFloat(-0.1, 0.1), minRadius, maxRadius),

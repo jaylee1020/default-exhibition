@@ -64,6 +64,11 @@ function wrapWords(ctx, variation, gap) {
   return lines;
 }
 
+/** Clamps `offset` into `[min, max]`, or centres it when a box is larger than the safe area. */
+function clampOffset(offset, min, max) {
+  return min > max ? (min + max) / 2 : clamp(offset, min, max);
+}
+
 /**
  * Centres the wrapped lines as a block, then gives each box a random offset (kept inside the
  * safe margin) and tilt. Returns boxes with their final centre point.
@@ -90,12 +95,12 @@ function layoutBoxes(ctx, { width, height }, variation) {
 
     for (const { word, width: boxWidth } of line) {
       const baseX = left + boxWidth / 2;
-      const offsetX = clamp(
+      const offsetX = clampOffset(
         randomSigned() * variation.scatterX,
         marginX + boxWidth / 2 - baseX,
         width - marginX - boxWidth / 2 - baseX
       );
-      const offsetY = clamp(
+      const offsetY = clampOffset(
         randomSigned() * variation.scatterY,
         marginY + boxHeight / 2 - baseY,
         height - marginY - boxHeight / 2 - baseY
@@ -116,10 +121,9 @@ function layoutBoxes(ctx, { width, height }, variation) {
   return boxes;
 }
 
-function drawBox(ctx, box, variation, { dx = 0, dy = 0, alpha = 1 } = {}) {
+function drawBox(ctx, box, variation) {
   ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.translate(box.x + dx, box.y + dy);
+  ctx.translate(box.x, box.y);
   ctx.rotate((box.tilt * Math.PI) / 180);
   drawRoundRect(ctx, -box.width / 2, -box.height / 2, box.width, box.height, variation.borderRadius);
   ctx.fillStyle = box.color;
@@ -127,18 +131,6 @@ function drawBox(ctx, box, variation, { dx = 0, dy = 0, alpha = 1 } = {}) {
   ctx.fillStyle = readableTextColor(box.color, variation.palette.text);
   drawSpacedText(ctx, box.word, variation.letterSpacing);
   ctx.restore();
-}
-
-/** Faint, jittered copies drawn behind a box. */
-function drawEchoes(ctx, box, variation) {
-  for (let i = variation.echoCount; i >= 1; i--) {
-    const spread = variation.echoSpread * i;
-    drawBox(ctx, box, variation, {
-      dx: (Math.random() - 0.5) * spread,
-      dy: (Math.random() - 0.5) * spread,
-      alpha: variation.echoAlpha / i
-    });
-  }
 }
 
 let raster = null;
@@ -154,7 +146,7 @@ function getRasterContext(width, height) {
 
 function sampleParticles(pixels, rasterWidth, rasterHeight, step) {
   const particles = [];
-  // `step` may be fractional: sample positions are floored to whole pixels.
+  // `step` may be fractional: floor only for pixel lookup, keep sub-pixel positions for spacing.
   for (let sy = 0; sy < rasterHeight; sy += step) {
     for (let sx = 0; sx < rasterWidth; sx += step) {
       const px = sx | 0;
@@ -162,7 +154,7 @@ function sampleParticles(pixels, rasterWidth, rasterHeight, step) {
       const i = (py * rasterWidth + px) * 4;
       if (pixels[i + 3] < MIN_ALPHA) continue;
       const color = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
-      particles.push(createParticle(px / RASTER_SCALE, py / RASTER_SCALE, color));
+      particles.push(createParticle(sx / RASTER_SCALE, sy / RASTER_SCALE, color));
     }
   }
   return particles;
@@ -182,7 +174,6 @@ export function renderPosterParticles(size, variation) {
   ctx.textBaseline = 'middle';
 
   for (const box of layoutBoxes(ctx, size, variation)) {
-    if (variation.showEcho) drawEchoes(ctx, box, variation);
     drawBox(ctx, box, variation);
   }
   ctx.restore();
