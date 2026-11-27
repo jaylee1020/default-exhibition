@@ -99,8 +99,10 @@ function runFrameLoop(engine, recognizerReady) {
   }
 
   function tick(now) {
-    // Schedule first so an unexpected error can't stop the animation for good.
+    // Schedule first so an unexpected error can't stop the animation for good, and draw before
+    // hand tracking so a slow detection never holds back the poster (hands apply next frame).
     requestAnimationFrame(tick);
+    engine.update(now);
     const hasVideoFrame =
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
@@ -111,7 +113,6 @@ function runFrameLoop(engine, recognizerReady) {
       // The camera stalled or disconnected: don't leave particles pushed by a stale hand.
       engine.clearHands();
     }
-    engine.update(now);
   }
   requestAnimationFrame(tick);
 }
@@ -245,6 +246,9 @@ async function boot() {
   watchViewport(engine, size);
   runFrameLoop(engine, recognizerReady);
 }
+
+// `?debug=1` shows console errors and a live status panel on screen.
+if (new URLSearchParams(location.search).has('debug')) await import('./debug.js');
 
 boot().catch((error) => {
   console.error(error);

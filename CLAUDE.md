@@ -18,6 +18,7 @@ src/renderers.js   → WebGL 렌더러(gl.POINTS 한 번)와 Canvas 2D 폴백, �
 src/palette.js     → WCAG 대비 기반 팔레트
 src/device.js      → 기기 티어(ultra / apple / default)별 파티클 간격·반지름·반발 설정
 src/camera.js, src/gesture.js, src/util.js
+src/debug.js       → `?debug=1`일 때만 로드되는 화면 진단 패널(콘솔 오류, 초당 프레임·그리기 수, 카메라·캔버스 상태)
 vendor/mediapipe/  → tasks-vision.js(MediaPipe 0.10.33, 원래 Vite 빌드에서 추출) + WASM 런타임
 models/            → gesture_recognizer.task
 fonts/             → Schibsted Grotesk(o5102o.com과 같은 서체, 라틴 서브셋)
