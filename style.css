@@ -122,11 +122,18 @@ body {
   }
 }
 
+/* Title on the left, [RETRY] on the same line at the right edge. */
 .screen-head {
   display: flex;
-  justify-content: flex-end;
-  height: 24px;
-  margin-bottom: 19px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 24px;
+  animation: reveal 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.screen-head h1 {
+  margin: 0;
 }
 
 .screen-body {
@@ -183,6 +190,7 @@ body {
   appearance: none;
   min-width: 44px;
   min-height: 44px;
+  flex: none;
   margin: -10px -12px -10px 0;
   padding: 10px 12px;
   border: 0;
@@ -219,6 +227,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .screen-head,
   .screen-body,
   .loading::after {
     animation: none;
