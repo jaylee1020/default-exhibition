@@ -45,7 +45,7 @@ React/Vite 시절의 소스는 `54a23d4`, 미니파이드 번들은 `69a9e9c`까
 - **캔버스는 불투명**(`alpha: false`, WebGL·2D 모두). 투명하면 아래 숨겨진 video가 비친다. 배경색은 팔레트 색 × `backgroundAlpha`(0.08–0.18)라서 실제로는 검정에 가깝게 어둡다
 - **셰이더 정밀도**: `pointSize` uniform은 VS/FS 모두 `mediump`여야 한다. 다르면 프로그램 링크가 실패하고 2D 폴백으로 떨어진다
 - **소수 파티클 간격**: 샘플링 좌표는 픽셀 인덱스를 계산하기 전에 `| 0`으로 내림해야 한다
-- **캐시**: `/vendor/*`, `/models/*`, `/fonts/*`는 `immutable`이므로 내용을 바꿀 때는 파일명도 바꾼다. `style.css`와 `/src/*`는 `_headers`에서 `max-age=0, must-revalidate`로 지정한다(Pages 기본값은 CSS·JS에 4시간 캐시를 줘서, 새 HTML에 옛 CSS·모듈이 섞여 실행됐다). 그래서 수정 후 그대로 배포하면 된다
+- **캐시**: `/vendor/*`, `/models/*`, `/fonts/*`는 `immutable`이므로 내용을 바꿀 때는 파일명도 바꾼다. `style.css`와 `/src/*`는 `_headers`에서 `max-age=0, must-revalidate`로 지정해 수정 후 그대로 배포하면 된다. 단 o5102o.com 존의 브라우저 캐시 TTL이 기본값(4시간)이면 CSS·JS(HTML은 제외)에 `max-age=14400`을 덮어써서 새 HTML에 옛 CSS·모듈이 섞여 실행된다. 존 설정은 "기존 헤더 존중"이어야 한다
 
 ## 배포
 

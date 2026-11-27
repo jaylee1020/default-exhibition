@@ -1,6 +1,7 @@
-# Pages serves HTML with "max-age=0" but CSS and JS with "max-age=14400" (4 hours), which
-# left phones running a new index.html against an old stylesheet and old modules. Code that
-# changes in place must be revalidated on every load (a cheap 304 when unchanged).
+# Code that changes in place must be revalidated on every load (a cheap 304 when unchanged),
+# or a new index.html runs against an old stylesheet and old modules. The zone's Browser
+# Cache TTL setting must be "Respect Existing Headers": its 4-hour default overrides this
+# for CSS and JS (not HTML).
 
 /*
   X-Content-Type-Options: nosniff
