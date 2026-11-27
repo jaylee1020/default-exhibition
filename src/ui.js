@@ -17,6 +17,16 @@ const CAMERA_ERRORS = {
     // In-app browsers (WebViews) often expose no camera at all, even on phones.
     lines: ['카메라를 찾지 못했습니다.', '카메라 연결을 확인하거나, 앱 안의 브라우저라면 Safari나 Chrome에서 열어주세요.']
   },
+  // iPhone Safari with camera access turned off lists no camera at all and rejects even
+  // `video: true` this way, so this can mean either a missing camera or a blocked one.
+  OverconstrainedError: {
+    title: 'NO CAMERA AVAILABLE',
+    lines: [
+      '브라우저가 카메라를 찾지 못했습니다.',
+      '카메라 권한이 꺼져 있다면 설정에서 브라우저의 카메라 접근을 허용한 뒤 다시 시도해주세요.',
+      '앱 안의 브라우저라면 Safari나 Chrome에서 열어주세요.'
+    ]
+  },
   NotReadableError: {
     title: 'CAMERA IN USE',
     lines: ['다른 앱이나 탭이 카메라를 쓰고 있습니다.', '그쪽을 닫은 뒤 다시 시도해주세요.']
@@ -35,7 +45,6 @@ const STARTUP_ERROR = {
 // getUserMedia errors that mean the same thing to the visitor.
 const ERROR_ALIASES = {
   SecurityError: 'NotAllowedError',
-  OverconstrainedError: 'NotFoundError',
   AbortError: 'NotReadableError'
 };
 
