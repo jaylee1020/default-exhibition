@@ -28,7 +28,10 @@ const log = document.createElement('div');
 panel.append(status, log);
 
 function describe(value) {
-  if (value instanceof Error || value instanceof DOMException) return `${value.name}: ${value.message}`;
+  if (value instanceof Error || value instanceof DOMException || value?.name === 'OverconstrainedError') {
+    const constraint = value.constraint ? ` [constraint: ${value.constraint}]` : '';
+    return `${value.name}: ${value.message}${constraint}`;
+  }
   if (typeof value === 'object' && value !== null) {
     try {
       return JSON.stringify(value);
@@ -97,5 +100,23 @@ setInterval(() => {
   draws = 0;
 }, 1000);
 
+// Which capture devices the browser exposes (labels stay empty until camera access is granted).
+async function logDevices(reason) {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const summary = devices.map((device) => `${device.kind}${device.label ? `(${device.label})` : ''}`).join(', ');
+    addLine(`devices ${reason}: ${summary || 'none'}`);
+  } catch (error) {
+    addLine(`devices ${reason}: ${describe(error)}`);
+  }
+}
+
 document.body.append(panel);
 addLine(`debug panel on, device tier: ${JSON.stringify(tier)}`);
+if (navigator.mediaDevices?.enumerateDevices) {
+  logDevices('at load');
+  setTimeout(() => logDevices('after 5s'), 5000);
+  navigator.mediaDevices.addEventListener?.('devicechange', () => logDevices('changed'));
+} else {
+  addLine('navigator.mediaDevices is not available');
+}

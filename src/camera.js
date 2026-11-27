@@ -40,6 +40,27 @@ function waitForMetadata(video, stream) {
   });
 }
 
+const PREFERRED_VIDEO = {
+  facingMode: 'user',
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  frameRate: { ideal: 30 }
+};
+
+/**
+ * Asks for the front camera at 720p. Some iPhones reject even these `ideal`-only settings with
+ * OverconstrainedError ("Invalid constraint"), so that error retries with any camera at all.
+ */
+async function requestStream() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: false, video: PREFERRED_VIDEO });
+  } catch (error) {
+    if (error?.name !== 'OverconstrainedError') throw error;
+    console.warn(`Camera rejected the preferred settings (${error.constraint || 'no constraint named'}); retrying with defaults.`);
+    return navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+  }
+}
+
 /**
  * Opens the front camera into `video` and returns the stream. The feed is only used for hand
  * tracking, whose palm detector works on a 192px input, so 720p is plenty.
@@ -49,15 +70,7 @@ async function openCamera(video) {
     throw new DOMException('Camera API is not available in this browser.', 'NotSupportedError');
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: {
-      facingMode: 'user',
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-      frameRate: { ideal: 30 }
-    }
-  });
+  const stream = await requestStream();
 
   try {
     const metadataLoaded = waitForMetadata(video, stream);
