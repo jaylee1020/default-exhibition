@@ -1,10 +1,17 @@
-# Cloudflare Pages already serves everything else (HTML, /src, /style.css) with
-# "public, max-age=0, must-revalidate", so edits go live without renaming files.
+# Pages serves HTML with "max-age=0" but CSS and JS with "max-age=14400" (4 hours), which
+# left phones running a new index.html against an old stylesheet and old modules. Code that
+# changes in place must be revalidated on every load (a cheap 304 when unchanged).
 
 /*
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
+
+/style.css
+  Cache-Control: public, max-age=0, must-revalidate
+
+/src/*
+  Cache-Control: public, max-age=0, must-revalidate
 
 # Large files that never change in place. Rename them if they are ever replaced.
 /vendor/*
