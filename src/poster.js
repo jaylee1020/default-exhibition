@@ -7,10 +7,10 @@ import { clamp, randomFrom } from './util.js';
 
 const FONT_FAMILY = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const WORD_GAP = 0.16; // horizontal gap between boxes, as a fraction of the font size
-const SAFE_MARGIN = 0.06; // fraction of the screen that boxes stay clear of
+export const SAFE_MARGIN = 0.06; // fraction of the screen that boxes stay clear of
 const EXTRA_LINE_SPACING = 0.08; // share of spare vertical room added between lines
-const RASTER_SCALE = 0.5; // the poster is rasterized and sampled at half resolution
-const MIN_ALPHA = 120; // pixels fainter than this don't become particles
+export const RASTER_SCALE = 0.5; // the poster is rasterized and sampled at half resolution
+export const MIN_ALPHA = 120; // pixels fainter than this don't become particles
 
 /** Uniform random number in [-1, 1). */
 const randomSigned = () => (Math.random() - 0.5) * 2;
@@ -73,7 +73,7 @@ function clampOffset(offset, min, max) {
  * Centres the wrapped lines as a block, then gives each box a random offset (kept inside the
  * safe margin) and tilt. Returns boxes with their final centre point.
  */
-function layoutBoxes(ctx, { width, height }, variation) {
+export function layoutBoxes(ctx, { width, height }, variation) {
   const gap = variation.fontSize * WORD_GAP;
   const boxHeight = variation.fontSize + variation.paddingY * 2;
   const marginX = width * SAFE_MARGIN;
@@ -144,7 +144,7 @@ function getRasterContext(width, height) {
   return raster;
 }
 
-function sampleParticles(pixels, rasterWidth, rasterHeight, step) {
+export function sampleParticles(pixels, rasterWidth, rasterHeight, step) {
   const particles = [];
   // `step` may be fractional: floor only for pixel lookup, keep sub-pixel positions for spacing.
   for (let sy = 0; sy < rasterHeight; sy += step) {

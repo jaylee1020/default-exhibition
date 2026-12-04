@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests and static checks
+        run: node --test
+        env:
+          # Base for the "immutable assets are never modified in place" check.
+          IMMUTABLE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Headless Chrome smoke test (fake camera, WebGL and Canvas 2D)
+        run: node scripts/browser-smoke.mjs --chrome "$(command -v google-chrome)"
