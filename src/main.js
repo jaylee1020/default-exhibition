@@ -2,11 +2,9 @@ import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
 import { hideSplash, showCameraError, showCaption, showStartupError } from './ui.js';
 import { viewportSize } from './util.js';
+import { createVictoryDetector } from './victory.js';
 
 const NEXT_POSTER_KEYS = new Set([' ', 'Enter', 'ArrowRight']);
-const VICTORY_HOLD = 200; // ms a ✌️ must be held
-const VICTORY_COOLDOWN = 3000; // ms
-const DETECTION_GAP = 300; // ms without detections that breaks a ✌️ hold
 const HANDS_TIMEOUT = 500; // ms without a camera frame after which hands are dropped
 const FALLBACK_DETECT_INTERVAL = 31; // ms, when requestVideoFrameCallback is unavailable
 const MAX_TRACKING_ERRORS = 10; // consecutive detect errors before disabling hand tracking
@@ -37,29 +35,6 @@ function createNewFrameCheck(videoElement) {
     if (now - lastCheck < FALLBACK_DETECT_INTERVAL) return false;
     lastCheck = now;
     return true;
-  };
-}
-
-/**
- * Calls `onVictory` once a ✌️ has been held for VICTORY_HOLD ms, at most once per cooldown.
- * Any detection without a ✌️, or a gap in detections, restarts the hold.
- */
-function createVictoryDetector(onVictory) {
-  let heldSince = null;
-  let lastSeen = -Infinity;
-  let lastTriggered = -Infinity;
-  return (gestures, now) => {
-    if (!gestures.includes('Victory')) {
-      heldSince = null;
-      return;
-    }
-    if (heldSince === null || now - lastSeen > DETECTION_GAP) heldSince = now;
-    lastSeen = now;
-    if (now - heldSince >= VICTORY_HOLD && now - lastTriggered > VICTORY_COOLDOWN) {
-      heldSince = null;
-      lastTriggered = now;
-      onVictory();
-    }
   };
 }
 

@@ -12,4 +12,12 @@
 python3 -m http.server 8082
 ```
 
-카메라 권한이 필요하므로 `localhost` 또는 HTTPS에서 여세요. 구조와 주의사항은 `CLAUDE.md`에 있습니다.
+카메라 권한이 필요하므로 `localhost` 또는 HTTPS에서 여세요. `?debug=1`을 붙이면 화면에 진단 패널이 뜹니다.
+
+## 검사
+
+```bash
+node --test                        # 단위 테스트와 정적 검사
+node scripts/browser-smoke.mjs     # 헤드리스 Chrome + 가짜 카메라
+node scripts/check-live-headers.mjs  # 배포된 사이트의 캐시 헤더
+```

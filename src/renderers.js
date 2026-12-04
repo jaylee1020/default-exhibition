@@ -9,7 +9,7 @@
 const MAX_DEVICE_PIXEL_RATIO = 2;
 const CONTEXT_OPTIONS = { alpha: false, desynchronized: true };
 
-const VERTEX_SHADER = `
+export const VERTEX_SHADER = `
 attribute vec2 position;
 attribute vec3 color;
 uniform vec2 viewport;
@@ -24,7 +24,7 @@ void main() {
 
 // Antialiased round points with premultiplied color. `pointSize` must be declared with the
 // same precision in both shaders (mediump) or the program fails to link.
-const FRAGMENT_SHADER = `
+export const FRAGMENT_SHADER = `
 precision mediump float;
 uniform mediump float pointSize;
 uniform float radius;

@@ -1,0 +1,21 @@
+name: live-headers
+
+# The Cloudflare zone's Browser Cache TTL overrides _headers for CSS and JS unless it is set
+# to "Respect Existing Headers"; this catches that on the deployed site.
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [_headers]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-live-headers.mjs

@@ -25,7 +25,7 @@ const STEP_EARLY_SLACK = 0.5; // ms; lets a step land on a frame that arrives a 
  * Maps normalized hand landmarks to CSS pixels. The camera image is mirrored and cropped to
  * the screen's aspect ratio like `object-fit: cover`, so landmarks get the same crop.
  */
-function landmarksToScreen(hands, { width, height }, videoWidth, videoHeight) {
+export function landmarksToScreen(hands, { width, height }, videoWidth, videoHeight) {
   let visibleW = 1;
   let visibleH = 1;
   let cropX = 0;
@@ -73,6 +73,38 @@ function createBackgroundFade() {
 }
 
 /**
+ * Decides, once per animation frame, whether the 60 Hz simulation should advance. On displays
+ * at ~60 Hz or slower every frame steps; faster displays step on accumulated time.
+ */
+export function createStepClock() {
+  let lastTimestamp = null;
+  let averageFrame = STEP_INTERVAL; // ms, running average of the display's frame interval
+  let pendingTime = 0; // ms owed to the simulation on fast displays, capped so it never bursts
+
+  return {
+    /** Makes the next frame step whatever its timing. */
+    forceNext() {
+      pendingTime = STEP_INTERVAL;
+    },
+
+    /** `timestamp` is the requestAnimationFrame time in ms. */
+    shouldStep(timestamp) {
+      const elapsed = lastTimestamp === null ? STEP_INTERVAL : Math.max(0, timestamp - lastTimestamp);
+      lastTimestamp = timestamp;
+      if (elapsed > 0 && elapsed < MAX_FRAME_SAMPLE) {
+        averageFrame += (elapsed - averageFrame) * FRAME_SMOOTHING;
+      }
+      if (averageFrame >= FAST_DISPLAY_FRAME) return true;
+
+      pendingTime = Math.min(pendingTime + elapsed, STEP_INTERVAL * 2);
+      if (pendingTime < STEP_INTERVAL - STEP_EARLY_SLACK) return false;
+      pendingTime -= STEP_INTERVAL;
+      return true;
+    }
+  };
+}
+
+/**
  * @param {HTMLCanvasElement} canvas
  * @param {{ width: number, height: number }} size initial viewport size in CSS px
  * @param {(poster: { text: string, palette: object, borderRadius: number }) => void} onPosterChange
@@ -80,15 +112,13 @@ function createBackgroundFade() {
 export function createPosterEngine(canvas, size, onPosterChange) {
   const renderer = createRenderer(canvas);
   const background = createBackgroundFade();
+  const clock = createStepClock();
 
   let viewport = size;
   let variation = null;
   let particles = [];
   let repellers = [];
   let timer = 0;
-  let lastTimestamp = null;
-  let averageFrame = STEP_INTERVAL; // ms, running average of the display's frame interval
-  let pendingTime = 0; // ms owed to the simulation on fast displays, capped so it never bursts
 
   function show(nextVariation, nextParticles) {
     variation = nextVariation;
@@ -119,7 +149,7 @@ export function createPosterEngine(canvas, size, onPosterChange) {
     background.jumpTo(hexToRgb(next.palette.canvas));
     show(next, renderPosterParticles(viewport, next));
     // Resizing clears the canvas backing store, so draw on the very next frame.
-    pendingTime = STEP_INTERVAL;
+    clock.forceNext();
     restartTimer();
   }
 
@@ -151,18 +181,7 @@ export function createPosterEngine(canvas, size, onPosterChange) {
      * `timestamp` is the requestAnimationFrame time in ms.
      */
     update(timestamp) {
-      const elapsed = lastTimestamp === null ? STEP_INTERVAL : Math.max(0, timestamp - lastTimestamp);
-      lastTimestamp = timestamp;
-      if (elapsed > 0 && elapsed < MAX_FRAME_SAMPLE) {
-        averageFrame += (elapsed - averageFrame) * FRAME_SMOOTHING;
-      }
-
-      if (averageFrame < FAST_DISPLAY_FRAME) {
-        pendingTime = Math.min(pendingTime + elapsed, STEP_INTERVAL * 2);
-        if (pendingTime < STEP_INTERVAL - STEP_EARLY_SLACK) return; // canvas keeps the last frame
-        pendingTime -= STEP_INTERVAL;
-      }
-
+      if (!clock.shouldStep(timestamp)) return; // canvas keeps the last frame
       stepParticles(particles, timestamp / 1000, repellers, tier);
       renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha));
     }
