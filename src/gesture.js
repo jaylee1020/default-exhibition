@@ -3,22 +3,22 @@ import { FilesetResolver, GestureRecognizer } from '../vendor/mediapipe/tasks-vi
 const MODEL_URL = '/models/gesture_recognizer.task';
 const WASM_ROOT = '/vendor/mediapipe/wasm';
 
-function createRecognizer(fileset, delegate) {
-  return GestureRecognizer.createFromOptions(fileset, {
+function createRecognizer(Recognizer, fileset, delegate) {
+  return Recognizer.createFromOptions(fileset, {
     baseOptions: { modelAssetPath: MODEL_URL, delegate },
     runningMode: 'VIDEO',
     numHands: 2
   });
 }
 
-export async function createGestureRecognizer() {
-  const fileset = await FilesetResolver.forVisionTasks(WASM_ROOT);
+export async function createGestureRecognizer(deps = { FilesetResolver, GestureRecognizer }) {
+  const fileset = await deps.FilesetResolver.forVisionTasks(WASM_ROOT);
   let recognizer;
   try {
-    recognizer = await createRecognizer(fileset, 'GPU');
+    recognizer = await createRecognizer(deps.GestureRecognizer, fileset, 'GPU');
   } catch (error) {
     console.warn('GPU hand tracking failed, falling back to CPU:', error);
-    recognizer = await createRecognizer(fileset, 'CPU');
+    recognizer = await createRecognizer(deps.GestureRecognizer, fileset, 'CPU');
   }
 
   let lastTimestamp = 0;

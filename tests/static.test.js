@@ -56,7 +56,7 @@ test('site-absolute paths in index.html, style.css, manifest.json and src exist 
 
 // Cloudflare Pages publishes the repository root as-is, so anything else left here is public.
 const TOP_LEVEL = new Set([
-  '.git', '.github', '.gitignore', '.DS_Store', 'CLAUDE.md', 'README.md', '_headers', 'index.html', 'style.css',
+  '.git', '.github', '.gitignore', '.DS_Store', 'README.md', '_headers', 'index.html', 'style.css',
   'manifest.json', 'icon-192.png', 'icon-512.png', 'src', 'vendor', 'models', 'fonts', 'tests', 'scripts'
 ]);
 
@@ -97,6 +97,82 @@ test('_headers: code that changes in place revalidates, large assets are immutab
   }
   for (const dir of IMMUTABLE_DIRS) {
     assert.match(rules.get(`/${dir}*`)?.get('cache-control') ?? '', /immutable/, `/${dir}*`);
+  }
+});
+
+test('_headers: security headers are set on all routes', () => {
+  const globalHeaders = parseHeaders().get('/*');
+  assert.equal(globalHeaders?.get('x-content-type-options'), 'nosniff');
+  assert.equal(globalHeaders?.get('x-frame-options'), 'DENY');
+  assert.ok(globalHeaders?.get('referrer-policy'), 'Referrer-Policy must be set on /*');
+});
+
+test('manifest.json is valid JSON and all declared icons exist on disk', () => {
+  const manifest = JSON.parse(read('manifest.json'));
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length > 0);
+  for (const icon of manifest.icons) {
+    assert.ok(typeof icon.src === 'string' && icon.src.startsWith('/'), `icon src must be site-absolute: ${icon.src}`);
+    assert.ok(existsSync(join(root, icon.src)), `manifest icon ${icon.src} does not exist`);
+  }
+});
+
+test('style.css keeps :fullscreen and :-webkit-full-screen in separate rules and never sets .camera to display:none', () => {
+  const css = read('style.css');
+  // Combining a standard and vendor pseudo-class in one selector list causes browsers to drop the whole rule.
+  assert.doesNotMatch(css, /:fullscreen[^{]*,[^}]*:-webkit-full-screen|:-webkit-full-screen[^{]*,[^}]*:fullscreen/);
+  // display:none pauses camera decoding in browsers; .camera must stay rendered with opacity:0.
+  for (const [, body] of css.matchAll(/(?:^|[},])\s*\.camera\s*\{([^}]*)\}/g)) {
+    assert.doesNotMatch(body, /display\s*:\s*none\b/i, '.camera must not use display: none');
+  }
+  assert.match(css, /\.camera\s*\{[^}]*opacity\s*:\s*0\b/);
+});
+
+test('index.html preload/prefetch/modulepreload links match assets used by style.css or src/', () => {
+  const html = read('index.html');
+  const runtimeSources = [read('style.css'), ...srcFiles.map((file) => read(`src/${file}`))].join('\n');
+  const linkPattern = /<link\b[^>]*\brel=["'](preload|prefetch|modulepreload)["'][^>]*>/g;
+  let checked = 0;
+  for (const [tag] of html.matchAll(linkPattern)) {
+    const href = tag.match(/\bhref=["']([^"']+)["']/)?.[1];
+    assert.ok(href && href.startsWith('/'), `expected site-absolute href in ${tag}`);
+    assert.ok(existsSync(join(root, href)), `preloaded asset ${href} does not exist on disk`);
+    const dir = dirname(href);
+    const referenced =
+      runtimeSources.includes(href) ||
+      runtimeSources.includes(href.replace(/^\//, '../')) ||
+      (dir !== '/' && runtimeSources.includes(dir));
+    assert.ok(referenced, `index.html preloads/prefetches ${href}, which is not referenced by style.css or src/`);
+    checked++;
+  }
+  assert.ok(checked >= 3, `expected at least 3 preload/prefetch links, found ${checked}`);
+});
+
+test('every script and test module parses cleanly with node --check', () => {
+  const targets = [
+    ...readdirSync(join(root, 'scripts')).filter((n) => n.endsWith('.mjs')).map((n) => join(root, 'scripts', n)),
+    ...readdirSync(join(root, 'tests')).filter((n) => n.endsWith('.js')).map((n) => join(root, 'tests', n))
+  ];
+  const dir = mkdtempSync(join(tmpdir(), 'syntax-tools-'));
+  try {
+    for (const file of targets) {
+      const checkPath = file.endsWith('.mjs') ? file : join(dir, `${file.split('/').pop().replace(/\.js$/, '.mjs')}`);
+      if (checkPath !== file) copyFileSync(file, checkPath);
+      const result = spawnSync(process.execPath, ['--check', checkPath], { encoding: 'utf8' });
+      assert.equal(result.status, 0, `${file}:\n${result.stderr}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('backticked repo paths in markdown docs exist on disk', () => {
+  const mdFiles = readdirSync(root).filter((name) => name.endsWith('.md'));
+  const pathPattern = /`(?:node\s+)?((?:src|scripts|tests|models|fonts|vendor)\/[^\s`'"*]+)`/g;
+  for (const md of mdFiles) {
+    for (const [, target] of read(md).matchAll(pathPattern)) {
+      const clean = target.replace(/\/$/, '');
+      assert.ok(existsSync(join(root, clean)), `${md} references "${target}", which does not exist`);
+    }
   }
 });
 
