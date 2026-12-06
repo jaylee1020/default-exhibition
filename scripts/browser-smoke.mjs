@@ -4,7 +4,7 @@
 // the Canvas 2D fallback works, and resizes, poster swaps and a lost WebGL context recover
 // without errors. Prints a JSON report; exits 1 if any check fails.
 //
-//   node scripts/browser-smoke.mjs [--only webgl|canvas2d] [--chrome /path/to/chrome] [--json]
+//   node scripts/browser-smoke.mjs [--only webgl|canvas2d|modes] [--chrome /path/to/chrome] [--json]
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -255,12 +255,23 @@ async function runScenario(cdp, port, { name, forceCanvas2D }, checks) {
     check('one-draw-per-frame', perFrame > 0.3 && perFrame <= 1.05, { ...steady, perFrame: Number(perFrame.toFixed(2)) });
   }
 
-  // Stress: rapid poster swaps, a burst of resizes, and (WebGL) a lost and restored context.
+  // Stress: rapid poster swaps (Space, Enter, ArrowRight), a burst of resizes, and (WebGL) a lost and restored context.
+  const swapKeys = [
+    { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 },
+    { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+    { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 }
+  ];
+  const captionBefore = await evaluate(`document.querySelector('.caption')?.textContent ?? ''`);
   for (let i = 0; i < 8; i++) {
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    const k = swapKeys[i % swapKeys.length];
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', ...k });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
     await sleep(60);
   }
+  const captionAfter = await evaluate(`document.querySelector('.caption')?.textContent ?? ''`);
+  check('keyboard-poster-swaps', Boolean(captionBefore) && Boolean(captionAfter) && captionAfter !== captionBefore, {
+    changed: captionAfter !== captionBefore
+  });
   for (const [width, height] of [[390, 844], [844, 390], [1024, 1366], [320, 568], [1280, 800]]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
     await sleep(250);
@@ -305,6 +316,55 @@ async function runScenario(cdp, port, { name, forceCanvas2D }, checks) {
   if (!args.includes('--json')) console.log(`${name}: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
+async function runModesScenario(cdp, port, checks) {
+  const startedAt = Date.now();
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const send = (method, params) => cdp.send(method, params, sessionId);
+  const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Browser.grantPermissions', { permissions: ['videoCapture'], origin: `http://127.0.0.1:${port}` }).catch(() => {});
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: INSTRUMENT(false) });
+  await send('Page.navigate', { url: `http://127.0.0.1:${port}/?kiosk=1&debug=1` });
+
+  const check = (id, pass, detail) => checks.push({ id: `modes:${id}`, pass: Boolean(pass), detail });
+
+  let ready = false;
+  const deadline = Date.now() + 20000;
+  while (!ready && Date.now() < deadline) {
+    await sleep(200);
+    ready = await evaluate(`document.getElementById('splash')?.hidden === true && Boolean(document.querySelector('.debug-status')?.textContent)`).catch(() => false);
+  }
+
+  const state = await evaluate(`(() => {
+    const shell = document.querySelector('.app-shell');
+    const caption = document.querySelector('.caption');
+    const panel = document.querySelector('.debug-panel');
+    const status = document.querySelector('.debug-status')?.textContent ?? '';
+    return {
+      kioskClass: shell?.classList.contains('kiosk') ?? false,
+      captionDisplay: caption ? getComputedStyle(caption).display : null,
+      hasDebugPanel: Boolean(panel),
+      hasDebugStatus: status.includes('canvas ') && status.includes('camera '),
+      errors: __probe.errors
+    };
+  })()`);
+
+  check('kiosk-mode', state.kioskClass && state.captionDisplay === 'none', state);
+  check('debug-panel', state.hasDebugPanel && state.hasDebugStatus, { hasDebugPanel: state.hasDebugPanel, hasDebugStatus: state.hasDebugStatus });
+  const realErrors = state.errors.filter((text) => !BENIGN.some((pattern) => pattern.test(text)));
+  check('no-console-errors', realErrors.length === 0, realErrors.slice(0, 5));
+
+  await cdp.send('Target.closeTarget', { targetId });
+  if (!args.includes('--json')) console.log(`modes: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
 async function main() {
   const watchdog = setTimeout(() => {
     console.error('browser smoke test did not finish within 10 minutes');
@@ -312,10 +372,12 @@ async function main() {
   }, 600000);
   watchdog.unref();
   const { server, requests, port } = await serve();
-  const chrome = await launchChrome();
-  const cdp = await connect(chrome.wsUrl);
+  let chrome = null;
+  let cdp = null;
   const checks = [];
   try {
+    chrome = await launchChrome();
+    cdp = await connect(chrome.wsUrl);
     for (const scenario of [{ name: 'webgl' }, { name: 'canvas2d', forceCanvas2D: true }]) {
       if (option('--only') && option('--only') !== scenario.name) continue;
       try {
@@ -324,12 +386,19 @@ async function main() {
         checks.push({ id: `${scenario.name}:completes`, pass: false, detail: String(error.message ?? error) });
       }
     }
+    if (!option('--only') || option('--only') === 'modes') {
+      try {
+        await runModesScenario(cdp, port, checks);
+      } catch (error) {
+        checks.push({ id: 'modes:completes', pass: false, detail: String(error.message ?? error) });
+      }
+    }
     const missing = [...new Set(requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path))];
     checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
   } finally {
-    await cdp.send('Browser.close').catch(() => {});
-    cdp.close();
-    await chrome.close();
+    await cdp?.send('Browser.close').catch(() => {});
+    cdp?.close();
+    await chrome?.close();
     server.close();
   }
 
