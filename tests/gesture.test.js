@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { syncTierFromRenderer } from '../src/device.js';
 import { createGestureRecognizer } from '../src/gesture.js';
 
 test('falls back from GPU delegate to CPU delegate on error', async () => {
@@ -28,6 +29,26 @@ test('falls back from GPU delegate to CPU delegate on error', async () => {
   }
 
   assert.deepEqual(delegates, ['GPU', 'CPU']);
+});
+
+test('software WebGL goes straight to the CPU delegate', async () => {
+  const delegates = [];
+  const deps = {
+    FilesetResolver: { forVisionTasks: async () => ({}) },
+    GestureRecognizer: {
+      createFromOptions: async (_fileset, options) => {
+        delegates.push(options.baseOptions.delegate);
+        return { recognizeForVideo: () => ({}), close() {} };
+      }
+    }
+  };
+  syncTierFromRenderer('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0)), SwiftShader driver)');
+  try {
+    await createGestureRecognizer(deps);
+  } finally {
+    syncTierFromRenderer('');
+  }
+  assert.deepEqual(delegates, ['CPU']);
 });
 
 test('detect() enforces strictly increasing integer timestamps and defaults missing fields', async () => {
