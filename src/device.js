@@ -18,8 +18,8 @@ export const TIERS = {
   default: {
     repelRadius: 140,
     repelStrength: 7.5,
-    particleSpacing: [2.5, 2.1, 1.9, 1.6, 1.5],
-    particleRadius: [0.7, 2]
+    particleSpacing: [2.5, 2.1, 1.35, 1.1, 1],
+    particleRadius: [0.55, 1.2]
   }
 };
 
@@ -27,16 +27,9 @@ export const TIERS = {
 // covers anything bigger.
 const SPACING_BREAKPOINTS = [375, 480, 768, 1024];
 
-function gpuRenderer() {
-  const gl = document.createElement('canvas').getContext('webgl');
-  if (!gl) return '';
-  const info = gl.getExtension('WEBGL_debug_renderer_info');
-  const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || '' : '';
-  gl.getExtension('WEBGL_lose_context')?.loseContext();
-  return renderer;
-}
+const SOFTWARE_GPU = /SwiftShader|llvmpipe|Software|Basic Render/i;
 
-export function detectTierName(search = typeof location !== 'undefined' ? location.search : '') {
+export function detectTierName(search = typeof location !== 'undefined' ? location.search : '', renderer = '') {
   try {
     if (search && search.includes('tier=')) {
       const override = new URLSearchParams(search).get('tier');
@@ -45,7 +38,7 @@ export function detectTierName(search = typeof location !== 'undefined' ? locati
     const isMac = /Mac/.test(navigator.platform || '');
     // iPadOS reports itself as a Mac; touch support gives it away.
     const isIOS = /iPhone|iPad/.test(navigator.userAgent) || (isMac && navigator.maxTouchPoints > 1);
-    if (!isIOS && !/Apple/.test(gpuRenderer())) return 'default';
+    if (!isIOS && !/Apple/.test(renderer)) return 'default';
 
     const cores = navigator.hardwareConcurrency || 4;
     return (isMac || isIOS) && cores >= 8 ? 'ultra' : 'apple';
@@ -54,8 +47,17 @@ export function detectTierName(search = typeof location !== 'undefined' ? locati
   }
 }
 
-export const tierName = detectTierName();
-export const tier = TIERS[tierName];
+// Live bindings: the renderer calls syncTierFromRenderer() with its own WebGL context's GPU
+// name before the first poster, which saves creating a throwaway context just to read it.
+export let tierName = detectTierName();
+export let tier = TIERS[tierName];
+export let isSoftwareGpu = false;
+
+export function syncTierFromRenderer(renderer) {
+  isSoftwareGpu = SOFTWARE_GPU.test(renderer);
+  tierName = detectTierName(undefined, renderer);
+  tier = TIERS[tierName];
+}
 
 /** Sampling step (in half-resolution raster pixels) between particles. */
 export function particleSpacing(shorterSide, activeTier = tier) {

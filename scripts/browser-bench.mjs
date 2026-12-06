@@ -54,7 +54,7 @@ async function benchColdStart(cdp, port) {
             `(() => {
               const m = window.__debugMetrics?.snapshot();
               if (!m) return null;
-              if (m.timings.firstDrawMs !== null && m.mediapipeStatus !== 'loading') {
+              if (m.timings.firstDrawMs !== null && m.timings.cameraReadyMs !== null && m.mediapipeStatus !== 'loading') {
                 return { metrics: m, gpuRenderer: window.__probe?.gpuRenderer || '' };
               }
               return null;

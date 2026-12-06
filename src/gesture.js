@@ -1,4 +1,5 @@
 import { FilesetResolver, GestureRecognizer } from '../vendor/mediapipe/tasks-vision.js';
+import { isSoftwareGpu } from './device.js';
 
 const MODEL_URL = '/models/gesture_recognizer.task';
 const WASM_ROOT = '/vendor/mediapipe/wasm';
@@ -15,8 +16,11 @@ export async function createGestureRecognizer(deps = { FilesetResolver, GestureR
   const fileset = await deps.FilesetResolver.forVisionTasks(WASM_ROOT);
   let recognizer;
   try {
-    recognizer = await createRecognizer(deps.GestureRecognizer, fileset, 'GPU');
+    // On software WebGL (SwiftShader, llvmpipe) the GPU delegate compiles its shaders on the CPU
+    // for seconds before the first detection; the CPU (XNNPACK) delegate is faster there.
+    recognizer = await createRecognizer(deps.GestureRecognizer, fileset, isSoftwareGpu ? 'CPU' : 'GPU');
   } catch (error) {
+    if (isSoftwareGpu) throw error;
     console.warn('GPU hand tracking failed, falling back to CPU:', error);
     recognizer = await createRecognizer(deps.GestureRecognizer, fileset, 'CPU');
   }

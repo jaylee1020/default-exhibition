@@ -6,8 +6,13 @@
 //   resize({ width, height })            size the canvas in CSS px (backing store uses DPR ≤ 2)
 //   draw(particles, radius, background)  positions in CSS px, background as [r, g, b] 0–255
 
+import { syncTierFromRenderer } from './device.js';
+
 const MAX_DEVICE_PIXEL_RATIO = 2;
 const CONTEXT_OPTIONS = { alpha: false, desynchronized: true };
+// Canvas 2D groups colors that differ only in the low 3 bits per channel (antialiased word-box
+// edges) into one fill(), which cuts its fill() count several-fold.
+const COLOR_BUCKET = 0xf8f8f8;
 
 export const VERTEX_SHADER = `
 attribute vec2 position;
@@ -23,7 +28,8 @@ void main() {
 }`;
 
 // Antialiased round points with premultiplied color. `pointSize` must be declared with the
-// same precision in both shaders (mediump) or the program fails to link.
+// same precision in both shaders (mediump) or the program fails to link. Coverage ramps over
+// the 1px edge in squared distance, which skips a per-fragment sqrt.
 export const FRAGMENT_SHADER = `
 precision mediump float;
 uniform mediump float pointSize;
@@ -31,8 +37,9 @@ uniform float radius;
 varying vec3 vColor;
 
 void main() {
-  float dist = length(gl_PointCoord - 0.5) * pointSize;
-  float coverage = clamp(radius - dist + 0.5, 0.0, 1.0);
+  vec2 p = (gl_PointCoord - 0.5) * pointSize;
+  float outer = radius + 0.5;
+  float coverage = clamp((outer * outer - dot(p, p)) / (2.0 * max(radius, 0.5)), 0.0, 1.0);
   if (coverage <= 0.0) discard;
   gl_FragColor = vec4(vColor * coverage, coverage);
 }`;
@@ -87,6 +94,8 @@ function createWebGLRenderer(canvas) {
     powerPreference: 'high-performance'
   });
   if (!gl) return null;
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  syncTierFromRenderer(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || '' : '');
 
   let resources;
   let positions = new Float32Array(0);
@@ -171,7 +180,7 @@ function createWebGLRenderer(canvas) {
       gl.useProgram(resources.program);
       gl.uniform2f(resources.viewport, canvas.width / dpr, canvas.height / dpr);
       gl.uniform1f(resources.radius, radiusPx);
-      gl.uniform1f(resources.pointSize, Math.ceil(radiusPx * 2 + 2));
+      gl.uniform1f(resources.pointSize, Math.ceil(radiusPx * 2 + 1));
       uploadPositions(particles);
       bindColors(particles);
       gl.drawArrays(gl.POINTS, 0, particles.length);
@@ -181,10 +190,11 @@ function createWebGLRenderer(canvas) {
 }
 
 function createCanvas2DRenderer(canvas) {
+  syncTierFromRenderer('Software');
   const ctx = canvas.getContext('2d', CONTEXT_OPTIONS);
   let size = { width: 0, height: 0 };
   let sortedFor = null;
-  let byColor = []; // same particles sorted by color, so each color is a single fill()
+  let byColor = []; // same particles sorted by color bucket, so each bucket is a single fill()
   const cssColors = new Map(); // antialiased edges yield many distinct colors; build each once
 
   const toCss = (color) => {
@@ -211,19 +221,19 @@ function createCanvas2DRenderer(canvas) {
       ctx.fillRect(0, 0, size.width, size.height);
 
       if (particles !== sortedFor) {
-        byColor = particles.slice().sort((a, b) => a.color - b.color);
+        byColor = particles.slice().sort((a, b) => (a.color & COLOR_BUCKET) - (b.color & COLOR_BUCKET));
         sortedFor = particles;
         cssColors.clear(); // keep only the current poster's colors, or it grows forever
       }
 
       for (let i = 0; i < byColor.length; ) {
-        const color = byColor[i].color;
-        ctx.fillStyle = toCss(color);
+        const bucket = byColor[i].color & COLOR_BUCKET;
+        ctx.fillStyle = toCss(byColor[i].color);
         ctx.beginPath();
-        for (; i < byColor.length && byColor[i].color === color; i++) {
+        // Squares: at these 1–3px sizes they look the same as arcs and fill much faster.
+        for (; i < byColor.length && (byColor[i].color & COLOR_BUCKET) === bucket; i++) {
           const { x, y } = byColor[i];
-          ctx.moveTo(x + radius, y);
-          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.rect(x - radius, y - radius, radius * 2, radius * 2);
         }
         ctx.fill();
       }

@@ -67,3 +67,26 @@ test('stepParticles pulls displaced particles back toward their home position', 
   }
   assert.ok(Math.hypot(p.x - p.homeX, p.y - p.homeY) < 3, `particle did not return home: (${p.x}, ${p.y})`);
 });
+
+test('stepParticles force field stays within 5% of the exact per-landmark repulsion', () => {
+  const repellers = [{ x: 400, y: 300 }, { x: 470, y: 330 }];
+  const repel = { repelRadius: 140, repelStrength: 7.5 };
+  for (let x = 250; x <= 620; x += 7.3) {
+    for (let y = 150; y <= 480; y += 6.1) {
+      // Within a couple of field cells of a landmark the field is smoothed on purpose.
+      if (repellers.some((r) => Math.hypot(x - r.x, y - r.y) < 24)) continue;
+      const p = Object.assign(createParticle(x, y, 0), { spring: 0, damping: 1, invMass: 1 });
+      stepParticles([p], 0, repellers, repel);
+      let fx = 0;
+      let fy = 0;
+      for (const r of repellers) {
+        const dist = Math.hypot(x - r.x, y - r.y);
+        if (dist >= repel.repelRadius) continue;
+        const strength = ((repel.repelRadius - dist) / repel.repelRadius) ** 2 * repel.repelStrength;
+        fx += ((x - r.x) / dist) * strength;
+        fy += ((y - r.y) / dist) * strength;
+      }
+      assert.ok(Math.hypot(p.vx - fx, p.vy - fy) < 0.05 * repel.repelStrength, `field off at (${x}, ${y})`);
+    }
+  }
+});
