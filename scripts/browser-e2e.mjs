@@ -1,0 +1,625 @@
+#!/usr/bin/env node
+// Comprehensive headless Chrome E2E verification suite using raw CDP + `?replay=<fixture>`.
+// Verifies replay hand/gesture/cooldown/timeout/error/reconnect timelines, camera error UI,
+// hidden-tab guards, Canvas 2D fallback & WebGL link-failure recovery, WebGL invariants
+// (alpha:false, mediump, fractional `| 0` sampling, context loss/restore, rapid resizes),
+// 60Hz/120Hz step pacing, non-solid rendering, and pixel delta on repulsion & poster swaps.
+//
+//   node scripts/browser-e2e.mjs [--only <suite>] [--gpu swiftshader|metal] [--chrome /path] [--json]
+
+import {
+  analyzeImage,
+  BENIGN_CONSOLE,
+  buildProbeScript,
+  compareImages,
+  connectCDP,
+  launchChrome,
+  openPage,
+  serveStatic,
+  sleep
+} from './cdp.mjs';
+
+const args = process.argv.slice(2);
+const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const only = option('--only');
+const asJson = args.includes('--json');
+
+async function waitFor(fn, { timeoutMs = 15000, intervalMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last) return last;
+    await sleep(intervalMs);
+  }
+  return last;
+}
+
+async function waitBooted(page, timeoutMs = 20000) {
+  return waitFor(
+    () =>
+      page
+        .evaluate(
+          `document.getElementById('splash')?.hidden === true && document.getElementById('camera-error')?.hidden === true && (window.__debugMetrics?.draws ?? 0) > 2`
+        )
+        .catch(() => false),
+    { timeoutMs, intervalMs: 120 }
+  );
+}
+
+function filterRealErrors(errors, extraAllowed = []) {
+  const patterns = [...BENIGN_CONSOLE, ...extraAllowed];
+  return (errors ?? []).filter((text) => !patterns.some((p) => p.test(text)));
+}
+
+/** 1. Full choreographed `?replay=full` timeline + deterministic pixel-delta checks. */
+async function suiteReplayFull(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `replay-full:${id}`, pass: Boolean(pass), detail });
+
+  // 1a. Visual non-solid & pixel delta verification under controlled manual replay (no screenshot timing race).
+  const visPage = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=1337`,
+    viewport: { width: 960, height: 600, dpr: 1 }
+  });
+  try {
+    const booted = await waitBooted(visPage);
+    check('boots', booted, 'splash hidden and drawing');
+    await sleep(250);
+    const baselinePng = await visPage.screenshotPng();
+    const baselineAnalysis = analyzeImage(baselinePng);
+    check('non-solid-poster', baselineAnalysis.isNonSolid, baselineAnalysis);
+
+    // Inject a hand right at the center of the poster and wait for particles to scatter.
+    await visPage.evaluate(`(() => {
+      const hand = Array.from({ length: 21 }, (_, i) => ({
+        x: 0.42 + (i % 5) * 0.04,
+        y: 0.42 + Math.floor(i / 5) * 0.04,
+        z: 0
+      }));
+      window.__replay.setOverride({ hands: [hand], gestures: ['Open_Palm'] });
+    })()`);
+    const repelled = await waitFor(
+      () => visPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 21'),
+      { timeoutMs: 5000, intervalMs: 60 }
+    );
+    check('hand-appear-repel', Boolean(repelled), { repelled });
+    await sleep(350);
+    const repelPng = await visPage.screenshotPng();
+    const repelDelta = compareImages(baselinePng, repelPng);
+    check('repel-pixel-delta', repelDelta.changedPixels > 20, repelDelta);
+
+    // Swap poster and verify pixel delta.
+    await visPage.evaluate('window.__replay.clearOverride(); window.__replay.nextPoster();');
+    await sleep(350);
+    const swapPng = await visPage.screenshotPng();
+    const swapDelta = compareImages(baselinePng, swapPng);
+    check('swap-pixel-delta', swapDelta.changedPixels > 50, swapDelta);
+  } finally {
+    await visPage.close();
+  }
+
+  // 1b. Run the full autonomous `?replay=full` choreographed scenario start-to-finish.
+  const page = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=full&debug=1&tier=default&seed=1337`,
+    viewport: { width: 1280, height: 800, dpr: 2 }
+  });
+
+  try {
+    await waitBooted(page);
+    const finished = await waitFor(
+      () =>
+        page.evaluate(
+          `(() => {
+            const r = window.__replay?.getState();
+            const m = window.__debugMetrics?.snapshot();
+            return r?.closed === true && m?.mediapipeStatus === 'stopped' ? { r, m } : null;
+          })()`
+        ),
+      { timeoutMs: 20000, intervalMs: 150 }
+    );
+    const r = finished?.r;
+    const m = finished?.m;
+
+    check(
+      'victory-hold-swaps-poster',
+      Boolean(m) &&
+        m.events.victoryTriggers === 1 &&
+        m.events.posterSwaps === 1 &&
+        Boolean(m.firstPosterText) &&
+        m.posterText !== m.firstPosterText,
+      {
+        swaps: m?.events?.posterSwaps,
+        victories: m?.events?.victoryTriggers,
+        changed: m?.posterText !== m?.firstPosterText
+      }
+    );
+    check(
+      'cooldown-blocks-duplicate',
+      Boolean(r) &&
+        r.milestones.swapsBeforeCooldownBlock === 1 &&
+        r.milestones.swapsAfterCooldownBlock === 1 &&
+        m.events.victoryTriggers === 1,
+      { milestones: r?.milestones, events: m?.events }
+    );
+    check(
+      'hands-timeout-clears',
+      Boolean(r) && r.milestones.maxRepellers === 21 && r.milestones.clearedDuringFreeze === true,
+      r?.milestones ?? null
+    );
+    check(
+      'camera-reconnect-and-rvfc',
+      Boolean(r) && r.cameraOpens >= 2 && r.postReconnectDetects >= 4 && m.events.cameraReconnects >= 1,
+      {
+        cameraOpens: r?.cameraOpens,
+        postReconnectDetects: r?.postReconnectDetects,
+        cameraReconnects: m?.events?.cameraReconnects
+      }
+    );
+
+    const warnTrackingCount = (m?.warnings ?? []).filter((w) => w.includes('Hand tracking error:')).length;
+    const stopErrorCount = (m?.errors ?? []).filter((e) => e.includes('Hand tracking stopped:')).length;
+    check(
+      'tracking-errors-safe-stop',
+      Boolean(r) && r.closed === true && r.errorThrows === 10 && warnTrackingCount === 1 && stopErrorCount === 1,
+      {
+        closed: r?.closed,
+        errorThrows: r?.errorThrows,
+        warnTrackingCount,
+        stopErrorCount
+      }
+    );
+
+    // Confirm poster animation continues smoothly after tracking stopped.
+    const drawsBefore = m?.draws ?? 0;
+    await sleep(500);
+    const drawsAfter = await page.evaluate('window.__debugMetrics.snapshot().draws');
+    check('animates-after-tracking-stop', drawsAfter - drawsBefore >= 10, { drawsBefore, drawsAfter });
+
+    const realErrors = filterRealErrors(m?.errors, [/Hand tracking stopped:/]);
+    check('no-unexpected-errors', realErrors.length === 0, realErrors);
+  } finally {
+    await page.close();
+  }
+  if (!asJson) console.log(`replay-full: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+/** 2. Victory cooldown expiry check (`?replay=victory-cooldown`). */
+async function suiteVictoryCooldown(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `victory-cooldown:${id}`, pass: Boolean(pass), detail });
+  const page = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=victory-cooldown&debug=1&tier=default&seed=42`,
+    viewport: { width: 1280, height: 800, dpr: 2 }
+  });
+  try {
+    await waitBooted(page);
+    const done = await waitFor(
+      () =>
+        page.evaluate(
+          `(() => {
+            const r = window.__replay?.getState();
+            const m = window.__debugMetrics?.snapshot();
+            return r?.done ? { r, m } : null;
+          })()`
+        ),
+      { timeoutMs: 12000, intervalMs: 120 }
+    );
+    check(
+      'triggers-before-and-after-cooldown',
+      Boolean(done) && done.m.events.victoryTriggers === 2 && done.m.events.posterSwaps === 2,
+      done?.m?.events ?? null
+    );
+    const realErrors = filterRealErrors(done?.m?.errors);
+    check('no-errors', realErrors.length === 0, realErrors);
+  } finally {
+    await page.close();
+  }
+  if (!asJson) console.log(`victory-cooldown: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+/** 3. Camera errors (`OverconstrainedError` retry, `NotAllowedError`, `NotFoundError`) + hidden->visible guards. */
+async function suiteCameraAndVisibility(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `camera-visibility:${id}`, pass: Boolean(pass), detail });
+
+  // 3a. OverconstrainedError fallback retry succeeds.
+  const overPage = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=camera-overconstrained&debug=1&tier=default`,
+    viewport: { width: 1280, height: 800, dpr: 2 }
+  });
+  try {
+    const ok = await waitBooted(overPage);
+    const state = await overPage.evaluate('({ r: window.__replay.getState(), m: window.__debugMetrics.snapshot() })');
+    check(
+      'overconstrained-retries-and-boots',
+      ok && state.r.cameraOpens === 1 && state.r.constraintsCount === 2 && state.m.warnings.some((w) => w.includes('retrying with defaults')),
+      { cameraOpens: state.r.cameraOpens, constraintsCount: state.r.constraintsCount }
+    );
+  } finally {
+    await overPage.close();
+  }
+
+  // 3b. Fatal camera errors show `#camera-error` with expected title and raw code.
+  for (const [errName, expectedTitle] of [
+    ['NotAllowedError', 'CAMERA ACCESS NEEDED'],
+    ['NotFoundError', 'NO CAMERA FOUND']
+  ]) {
+    const errPage = await openPage(cdp, port, {
+      initScript: buildProbeScript(),
+      url: `http://127.0.0.1:${port}/?replay=camera-error-${errName}&debug=1`,
+      grantCamera: false
+    });
+    try {
+      const shown = await waitFor(
+        () =>
+          errPage
+            .evaluate(
+              `(() => {
+                const el = document.getElementById('camera-error');
+                if (!el || el.hidden) return null;
+                return {
+                  splashHidden: document.getElementById('splash')?.hidden,
+                  title: document.getElementById('error-title')?.textContent,
+                  code: document.getElementById('error-code')?.textContent
+                };
+              })()`
+            )
+            .catch(() => null),
+        { timeoutMs: 8000, intervalMs: 100 }
+      );
+      check(
+        `error-ui-${errName}`,
+        Boolean(shown) && shown.splashHidden === true && shown.title === expectedTitle && shown.code === errName,
+        shown
+      );
+    } finally {
+      await errPage.close();
+    }
+  }
+
+  // 3c. Tab hidden -> visible: poster swap paused while hidden, camera reconnect deferred until visible.
+  const visPage = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=99`,
+    viewport: { width: 1280, height: 800, dpr: 2 }
+  });
+  const coverTab = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  try {
+    await waitBooted(visPage);
+    await cdp.send('Target.activateTarget', { targetId: coverTab.targetId });
+    await sleep(200);
+    const hiddenCheck = await visPage.evaluate(`(() => {
+      const beforeText = document.querySelector('.caption')?.textContent ?? '';
+      const hidden = document.hidden;
+      window.__replay.nextPoster();
+      const afterText = document.querySelector('.caption')?.textContent ?? '';
+      const swaps = window.__debugMetrics.snapshot().events.posterSwaps;
+      window.__replay.disconnectCamera();
+      return { hidden, beforeText, afterText, swaps };
+    })()`);
+    check(
+      'hidden-blocks-poster-swap',
+      hiddenCheck.hidden === true && hiddenCheck.beforeText === hiddenCheck.afterText && hiddenCheck.swaps === 0,
+      hiddenCheck
+    );
+
+    // Stay hidden 800ms -> camera must NOT reconnect while hidden.
+    await sleep(800);
+    const opensWhileHidden = await visPage.evaluate('window.__replay.getState().cameraOpens');
+    check('hidden-defers-camera-reconnect', opensWhileHidden === 1, { opensWhileHidden });
+
+    // Bring app tab back to foreground -> camera reconnects immediately (<1.5s, skipping 3s delay),
+    // and poster swap now works.
+    await cdp.send('Target.activateTarget', { targetId: visPage.targetId });
+    const reconnected = await waitFor(
+      () => visPage.evaluate('window.__replay.getState().cameraOpens >= 2 && document.hidden === false'),
+      { timeoutMs: 2500, intervalMs: 100 }
+    );
+    check('visible-reconnects-immediately', Boolean(reconnected), { reconnected });
+
+    const visibleSwap = await visPage.evaluate(`(() => {
+      const beforeText = document.querySelector('.caption')?.textContent ?? '';
+      window.__replay.nextPoster();
+      const afterText = document.querySelector('.caption')?.textContent ?? '';
+      const swaps = window.__debugMetrics.snapshot().events.posterSwaps;
+      return { changed: beforeText !== afterText, swaps };
+    })()`);
+    check('visible-allows-poster-swap', visibleSwap.changed && visibleSwap.swaps === 1, visibleSwap);
+  } finally {
+    await cdp.send('Target.closeTarget', { targetId: coverTab.targetId }).catch(() => {});
+    await visPage.close();
+  }
+  if (!asJson) console.log(`camera-visibility: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+/** 4. WebGL invariants: alpha:false, mediump shaders, fractional `| 0` sampling, rapid resize, context loss/restore. */
+async function suiteWebGLInvariants(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `webgl-invariants:${id}`, pass: Boolean(pass), detail });
+  // Mobile portrait viewport + ultra tier gives fractional spacing 1.15 (exercises `| 0` sampling).
+  const page = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=bench-idle&debug=1&tier=ultra&seed=2025`,
+    viewport: { width: 390, height: 844, dpr: 2 }
+  });
+
+  try {
+    await waitBooted(page);
+    await sleep(400);
+    const state = await page.evaluate(`(() => ({
+      contexts: window.__probe.contexts,
+      shaders: window.__probe.shaders,
+      metrics: window.__debugMetrics.snapshot()
+    }))()`);
+
+    const liveContexts = state.contexts.filter((c) => c.ok);
+    check('alpha-false', liveContexts.length > 0 && liveContexts.every((c) => c.alpha === false), liveContexts);
+    const hasMediumpFrag = state.shaders.some((s) => /precision\s+mediump\s+float\s*;/.test(s));
+    const mediumpPointSizeCount = state.shaders.filter((s) => /uniform\s+mediump\s+float\s+pointSize\s*;/.test(s)).length;
+    check('mediump-precision', hasMediumpFrag && mediumpPointSizeCount >= 2, { hasMediumpFrag, mediumpPointSizeCount });
+    check(
+      'fractional-sampling-tier-ultra',
+      state.metrics.tier === 'ultra' && state.metrics.rendererType === 'webgl' && state.metrics.particleCount > 500,
+      { tier: state.metrics.tier, rendererType: state.metrics.rendererType, particleCount: state.metrics.particleCount }
+    );
+    check(
+      'webgl-draw-count-aligned',
+      Math.abs(state.metrics.drawBreakdown.frameDraws - state.metrics.drawBreakdown.glDrawArrays) <= 1,
+      state.metrics.drawBreakdown
+    );
+
+    const fractionalPng = await page.screenshotPng();
+    const fractionalAnalysis = analyzeImage(fractionalPng);
+    check('fractional-non-solid', fractionalAnalysis.isNonSolid, fractionalAnalysis);
+
+    // Rapid resize burst.
+    for (const [width, height] of [
+      [844, 390],
+      [1024, 768],
+      [320, 568],
+      [1280, 800]
+    ]) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
+      await sleep(180);
+    }
+    const resized = await waitFor(
+      () =>
+        page.evaluate(
+          `(() => {
+            const c = document.querySelector('canvas.poster');
+            return c && c.style.width === '1280px' && c.style.height === '800px'
+              ? { w: c.width, h: c.height, cssW: c.style.width, cssH: c.style.height }
+              : null;
+          })()`
+        ),
+      { timeoutMs: 8000, intervalMs: 120 }
+    );
+    check('rapid-resize-settles', Boolean(resized) && resized.w === 2560 && resized.h === 1600, resized);
+
+    // Context loss -> draws pause -> context restore -> draws resume.
+    const lossInfo = await page.evaluate(`(async () => {
+      const ext = window.__probe.gl?.getExtension('WEBGL_lose_context');
+      if (!ext) return { supported: false };
+      ext.loseContext();
+      await new Promise((r) => setTimeout(r, 150));
+      const drawsDuringLossStart = window.__debugMetrics.snapshot().draws;
+      await new Promise((r) => setTimeout(r, 250));
+      const drawsDuringLossEnd = window.__debugMetrics.snapshot().draws;
+      ext.restoreContext();
+      await new Promise((r) => setTimeout(r, 350));
+      const snap = window.__debugMetrics.snapshot();
+      return {
+        supported: true,
+        pausedDuringLoss: drawsDuringLossEnd === drawsDuringLossStart,
+        resumedAfterRestore: snap.draws > drawsDuringLossEnd,
+        losses: snap.events.contextLosses,
+        restores: snap.events.contextRestores,
+        errors: snap.errors
+      };
+    })()`);
+    check(
+      'context-loss-and-restore',
+      lossInfo.supported &&
+        lossInfo.pausedDuringLoss &&
+        lossInfo.resumedAfterRestore &&
+        lossInfo.losses === 1 &&
+        lossInfo.restores === 1,
+      lossInfo
+    );
+    const postRestorePng = await page.screenshotPng();
+    check('post-restore-non-solid', analyzeImage(postRestorePng).isNonSolid, analyzeImage(postRestorePng));
+    const realErrors = filterRealErrors(lossInfo.errors);
+    check('no-errors', realErrors.length === 0, realErrors);
+  } finally {
+    await page.close();
+  }
+  if (!asJson) console.log(`webgl-invariants: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+/** 5. Canvas 2D fallback (both unavailable WebGL and WebGL link failure) + unified draw count check. */
+async function suiteCanvas2DFallback(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `canvas2d-fallback:${id}`, pass: Boolean(pass), detail });
+
+  // 5a. WebGL unavailable -> direct Canvas 2D fallback.
+  const p1 = await openPage(cdp, port, {
+    initScript: buildProbeScript({ forceCanvas2D: true }),
+    url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=777`,
+    viewport: { width: 480, height: 320, dpr: 1 }
+  });
+  try {
+    await waitBooted(p1);
+    await sleep(500);
+    const snap = await p1.evaluate('({ contexts: window.__probe.contexts, metrics: window.__debugMetrics.snapshot() })');
+    const live = snap.contexts.filter((c) => c.ok);
+    check('active-and-opaque', snap.metrics.rendererType === 'canvas2d' && live.every((c) => c.alpha === false), {
+      rendererType: snap.metrics.rendererType,
+      live
+    });
+    check(
+      '2d-draw-count-aligned',
+      snap.metrics.drawBreakdown.frameDraws > 0 &&
+        Math.abs(snap.metrics.drawBreakdown.frameDraws - snap.metrics.drawBreakdown.canvas2dClears) <= 1 &&
+        snap.metrics.drawBreakdown.canvas2dFills >= snap.metrics.drawBreakdown.frameDraws,
+      snap.metrics.drawBreakdown
+    );
+    const pngBefore = await p1.screenshotPng();
+    check('2d-non-solid', analyzeImage(pngBefore).isNonSolid, analyzeImage(pngBefore));
+    await p1.evaluate('window.__replay.nextPoster()');
+    await sleep(400);
+    const pngAfter = await p1.screenshotPng();
+    const delta = compareImages(pngBefore, pngAfter);
+    check('2d-swap-pixel-delta', delta.changedPixels > 50, delta);
+  } finally {
+    await p1.close();
+  }
+
+  // 5b. WebGL program link failure -> canvas cloned & replaced -> Canvas 2D fallback draws.
+  const p2 = await openPage(cdp, port, {
+    initScript: buildProbeScript({ forceWebGLLinkFail: true }),
+    url: `http://127.0.0.1:${port}/?replay=bench-idle&debug=1&tier=default&seed=888`,
+    viewport: { width: 480, height: 320, dpr: 1 }
+  });
+  try {
+    await waitBooted(p2);
+    await sleep(400);
+    const snap = await p2.evaluate('window.__debugMetrics.snapshot()');
+    check(
+      'link-fail-falls-back-to-2d',
+      snap.rendererType === 'canvas2d' &&
+        snap.draws > 3 &&
+        snap.warnings.some((w) => w.includes('falling back to Canvas 2D')),
+      { rendererType: snap.rendererType, draws: snap.draws, warnings: snap.warnings.filter((w) => /WebGL/.test(w)) }
+    );
+    const png = await p2.screenshotPng();
+    check('link-fail-2d-non-solid', analyzeImage(png).isNonSolid, analyzeImage(png));
+  } finally {
+    await p2.close();
+  }
+  if (!asJson) console.log(`canvas2d-fallback: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+/** 6. 60Hz vs 120Hz step pacing (`draws/rAF`). */
+async function suiteStepPacing(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `step-pacing:${id}`, pass: Boolean(pass), detail });
+
+  for (const [hz, minRatio, maxRatio] of [
+    [60, 0.85, 1.05],
+    [120, 0.4, 0.62]
+  ]) {
+    const page = await openPage(cdp, port, {
+      initScript: buildProbeScript({ rafHz: hz }),
+      url: `http://127.0.0.1:${port}/?replay=bench-idle&debug=1&tier=default&seed=555`,
+      viewport: { width: 800, height: 600, dpr: 1 }
+    });
+    try {
+      await waitBooted(page);
+      await sleep(700); // let StepClock's running average frame interval settle
+      await page.evaluate('window.__debugMetrics.resetWindow()');
+      await sleep(1100);
+      const snap = await page.evaluate('window.__debugMetrics.snapshot()');
+      check(
+        `pacing-${hz}hz`,
+        snap.windowFrames >= 30 && snap.drawsPerRaf >= minRatio && snap.drawsPerRaf <= maxRatio,
+        { hz, windowFrames: snap.windowFrames, windowDraws: snap.windowDraws, drawsPerRaf: snap.drawsPerRaf }
+      );
+    } finally {
+      await page.close();
+    }
+  }
+  if (!asJson) console.log(`step-pacing: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+/** 7. Production default path has zero replay/debug module requests. */
+async function suiteProdZeroOverhead(cdp, port, checks, requests) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `prod-default:${id}`, pass: Boolean(pass), detail });
+  const beforeIdx = requests.length;
+  const page = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/`,
+    viewport: { width: 1280, height: 800, dpr: 2 }
+  });
+  try {
+    const booted = await waitFor(
+      () => page.evaluate(`document.getElementById('splash')?.hidden === true`).catch(() => false),
+      { timeoutMs: 20000, intervalMs: 150 }
+    );
+    await sleep(400);
+    const fetchedPaths = requests.slice(beforeIdx).map((r) => r.path);
+    const hasReplayOrDebug = fetchedPaths.some((p) => p.includes('/src/replay.js') || p.includes('/src/debug.js'));
+    const globals = await page.evaluate('({ hasDebug: "__debugMetrics" in window, hasReplay: "__replay" in window })');
+    check('no-replay-or-debug-loaded', booted && !hasReplayOrDebug && !globals.hasDebug && !globals.hasReplay, {
+      booted,
+      hasReplayOrDebug,
+      globals
+    });
+  } finally {
+    await page.close();
+  }
+  if (!asJson) console.log(`prod-default: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
+async function main() {
+  const watchdog = setTimeout(() => {
+    console.error('browser-e2e did not finish within 10 minutes');
+    process.exit(3);
+  }, 600000);
+  watchdog.unref();
+
+  const { requests, port, close: closeServer } = await serveStatic();
+  const gpu = option('--gpu') ?? 'swiftshader';
+  let chrome = null;
+  let cdp = null;
+  const checks = [];
+
+  const suites = [
+    ['replay-full', () => suiteReplayFull(cdp, port, checks)],
+    ['victory-cooldown', () => suiteVictoryCooldown(cdp, port, checks)],
+    ['camera-visibility', () => suiteCameraAndVisibility(cdp, port, checks)],
+    ['webgl-invariants', () => suiteWebGLInvariants(cdp, port, checks)],
+    ['canvas2d-fallback', () => suiteCanvas2DFallback(cdp, port, checks)],
+    ['step-pacing', () => suiteStepPacing(cdp, port, checks)],
+    ['prod-default', () => suiteProdZeroOverhead(cdp, port, checks, requests)]
+  ];
+
+  try {
+    chrome = await launchChrome({ chromePath: option('--chrome'), gpu });
+    cdp = await connectCDP(chrome.wsUrl);
+    for (const [name, fn] of suites) {
+      if (only && only !== name) continue;
+      try {
+        await fn();
+      } catch (error) {
+        checks.push({ id: `${name}:completes`, pass: false, detail: String(error.message ?? error) });
+      }
+    }
+    const missing = [...new Set(requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path))];
+    checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
+  } finally {
+    await cdp?.send('Browser.close').catch(() => {});
+    cdp?.close();
+    await chrome?.close();
+    closeServer();
+  }
+
+  const failed = checks.filter((c) => !c.pass);
+  if (asJson) {
+    console.log(JSON.stringify({ gpu, pass: failed.length === 0, checks }, null, 2));
+  } else {
+    for (const c of checks) console.log(`${c.pass ? 'ok  ' : 'FAIL'} ${c.id}${c.pass ? '' : `  ${JSON.stringify(c.detail)}`}`);
+    console.log(failed.length ? `${failed.length} of ${checks.length} checks failed` : `all ${checks.length} checks passed`);
+  }
+  process.exitCode = failed.length ? 1 : 0;
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 2;
+});

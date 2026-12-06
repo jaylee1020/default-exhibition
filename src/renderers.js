@@ -153,17 +153,19 @@ function createWebGLRenderer(canvas) {
   }
 
   return {
+    type: 'webgl',
+
     resize(size) {
       dpr = sizeCanvas(canvas, size);
     },
 
     draw(particles, radius, background) {
-      if (!resources || gl.isContextLost() || canvas.width === 0 || canvas.height === 0) return;
+      if (!resources || gl.isContextLost() || canvas.width === 0 || canvas.height === 0) return false;
 
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(background[0] / 255, background[1] / 255, background[2] / 255, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      if (particles.length === 0) return;
+      if (particles.length === 0) return false;
 
       const radiusPx = radius * dpr;
       gl.useProgram(resources.program);
@@ -173,6 +175,7 @@ function createWebGLRenderer(canvas) {
       uploadPositions(particles);
       bindColors(particles);
       gl.drawArrays(gl.POINTS, 0, particles.length);
+      return true;
     }
   };
 }
@@ -194,6 +197,8 @@ function createCanvas2DRenderer(canvas) {
   };
 
   return {
+    type: 'canvas2d',
+
     resize(nextSize) {
       size = nextSize;
       const dpr = sizeCanvas(canvas, size);
@@ -201,6 +206,7 @@ function createCanvas2DRenderer(canvas) {
     },
 
     draw(particles, radius, background) {
+      if (size.width === 0 || size.height === 0) return false;
       ctx.fillStyle = `rgb(${background.map(Math.round).join(',')})`;
       ctx.fillRect(0, 0, size.width, size.height);
 
@@ -221,6 +227,7 @@ function createCanvas2DRenderer(canvas) {
         }
         ctx.fill();
       }
+      return true;
     }
   };
 }

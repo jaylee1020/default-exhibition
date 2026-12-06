@@ -12,17 +12,25 @@ const RESIZE_DEBOUNCE = 150; // ms
 
 const shell = document.querySelector('.app-shell');
 const video = document.querySelector('.camera');
-const kiosk = new URLSearchParams(location.search).get('kiosk') === '1';
+const params = new URLSearchParams(location.search);
+const kiosk = params.get('kiosk') === '1';
 
 /** Returns a function that reports whether `video` produced a frame since its last call. */
 function createNewFrameCheck(videoElement) {
   if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
     let hasNewFrame = true;
+    let handle = 0;
     const onFrame = () => {
       hasNewFrame = true;
-      videoElement.requestVideoFrameCallback(onFrame);
+      handle = videoElement.requestVideoFrameCallback(onFrame);
     };
-    videoElement.requestVideoFrameCallback(onFrame);
+    const arm = () => {
+      if (handle) videoElement.cancelVideoFrameCallback?.(handle);
+      handle = videoElement.requestVideoFrameCallback(onFrame);
+    };
+    arm();
+    // Re-arm after camera reconnect swaps video.srcObject in case the browser dropped the callback.
+    videoElement.addEventListener('playing', arm);
     return () => {
       const result = hasNewFrame;
       hasNewFrame = false;
@@ -42,22 +50,27 @@ function createNewFrameCheck(videoElement) {
  * Animates the poster every frame. Hand tracking runs only on new camera frames, once
  * `recognizerReady` has resolved to a recognizer.
  */
-function runFrameLoop(engine, recognizerReady) {
+function runFrameLoop(engine, recognizerReady, telemetry) {
   let recognizer = null;
   recognizerReady.then((ready) => (recognizer = ready));
 
   const isNewFrame = createNewFrameCheck(video);
-  const detectVictory = createVictoryDetector(() => engine.next());
+  const detectVictory = createVictoryDetector(() => {
+    telemetry?.onVictory();
+    engine.next();
+  });
   let lastDetection = -Infinity;
   let consecutiveErrors = 0;
 
   function trackHands(now) {
+    const t0 = telemetry ? performance.now() : 0;
     try {
       const { hands, gestures } = recognizer.detect(video, now);
       consecutiveErrors = 0;
       engine.setHands(hands, video.videoWidth, video.videoHeight);
       detectVictory(gestures, now);
       lastDetection = now;
+      telemetry?.onDetect(performance.now() - t0, hands.length, gestures, now, engine.getStats());
     } catch (error) {
       consecutiveErrors++;
       engine.clearHands();
@@ -70,6 +83,7 @@ function runFrameLoop(engine, recognizerReady) {
         recognizer.close();
         recognizer = null;
       }
+      telemetry?.onDetectError(consecutiveErrors, recognizer === null, engine.getStats());
     }
   }
 
@@ -77,7 +91,13 @@ function runFrameLoop(engine, recognizerReady) {
     // Schedule first so an unexpected error can't stop the animation for good, and draw before
     // hand tracking so a slow detection never holds back the poster (hands apply next frame).
     requestAnimationFrame(tick);
-    engine.update(now);
+    if (telemetry) {
+      const t0 = performance.now();
+      const drew = engine.update(now);
+      telemetry.onUpdate(now, drew, performance.now() - t0, engine.getStats());
+    } else {
+      engine.update(now);
+    }
     const hasVideoFrame =
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
@@ -87,6 +107,7 @@ function runFrameLoop(engine, recognizerReady) {
     } else if (now - lastDetection > HANDS_TIMEOUT) {
       // The camera stalled or disconnected: don't leave particles pushed by a stale hand.
       engine.clearHands();
+      telemetry?.onHandsCleared(engine.getStats());
     }
   }
   requestAnimationFrame(tick);
@@ -144,7 +165,7 @@ function watchPixelRatio(onChange) {
  * fire bursts of resize events while the URL bar slides, so wait for them to settle and
  * ignore ±1px jitter.
  */
-function watchViewport(engine, initialSize) {
+function watchViewport(engine, initialSize, telemetry) {
   let size = initialSize;
   let pixelRatio = window.devicePixelRatio;
   let timer = 0;
@@ -158,6 +179,7 @@ function watchViewport(engine, initialSize) {
       size = next;
       pixelRatio = window.devicePixelRatio;
       engine.resize(size);
+      telemetry?.onResize(size, engine.getStats());
     }, RESIZE_DEBOUNCE);
   };
   window.addEventListener('resize', onResize);
@@ -187,7 +209,8 @@ function keepScreenAwake() {
   });
 }
 
-async function boot() {
+async function boot(replay, telemetry) {
+  telemetry?.onBootStart(performance.now());
   if (kiosk) {
     shell.classList.add('kiosk');
     keepScreenAwake();
@@ -202,16 +225,24 @@ async function boot() {
 
   // Load hand tracking while the visitor answers the camera prompt. It is imported lazily so
   // that, if it fails to load, the poster still runs without hands.
-  const recognizerReady = import('./gesture.js')
-    .then(({ createGestureRecognizer }) => createGestureRecognizer())
-    .catch((error) => {
-      console.error('Hand tracking is unavailable:', error);
-      return null;
-    });
+  const recognizerReady = (
+    replay
+      ? Promise.resolve(replay.createRecognizer())
+      : import('./gesture.js')
+          .then(({ createGestureRecognizer }) => createGestureRecognizer())
+          .catch((error) => {
+            console.error('Hand tracking is unavailable:', error);
+            return null;
+          })
+  ).then((ready) => {
+    telemetry?.onMediaPipeReady(performance.now(), ready ? (replay ? 'replay' : 'ready') : 'unavailable');
+    return ready;
+  });
 
   let stopCamera = null;
   try {
     stopCamera = await startCamera(video);
+    telemetry?.onCameraReady(performance.now());
   } catch (error) {
     recognizerReady.then((recognizer) => recognizer?.close());
     console.error(error);
@@ -221,10 +252,18 @@ async function boot() {
 
   try {
     const size = viewportSize();
-    engine = createPosterEngine(document.querySelector('.poster'), size, showCaption);
+    const onPosterChange = telemetry
+      ? (poster) => {
+          showCaption(poster);
+          telemetry.onPosterChange(poster, engine?.getStats?.());
+        }
+      : showCaption;
+    engine = createPosterEngine(document.querySelector('.poster'), size, onPosterChange);
     hideSplash();
-    watchViewport(engine, size);
-    runFrameLoop(engine, recognizerReady);
+    telemetry?.onFirstPoster(performance.now(), engine.getStats());
+    replay?.attachEngine?.(engine);
+    watchViewport(engine, size, telemetry);
+    runFrameLoop(engine, recognizerReady, telemetry);
   } catch (error) {
     stopCamera();
     recognizerReady.then((recognizer) => recognizer?.close());
@@ -233,9 +272,12 @@ async function boot() {
 }
 
 // `?debug=1` shows console errors and a live status panel on screen.
-if (new URLSearchParams(location.search).has('debug')) await import('./debug.js');
+if (params.has('debug')) await import('./debug.js');
+// `?replay=<fixture>` injects a deterministic fake camera and hand-tracking timeline.
+const replayName = params.get('replay');
+const replay = replayName ? (await import('./replay.js')).initReplay(replayName, params) : null;
 
-boot().catch((error) => {
+boot(replay, window.__debugHook ?? null).catch((error) => {
   console.error(error);
   showStartupError(error);
 });
