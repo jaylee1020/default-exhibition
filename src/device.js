@@ -1,7 +1,7 @@
 // Particle density and hand-repulsion settings per device class. Apple GPUs (M-series Macs,
 // iPads, iPhones) can push far more particles than typical integrated GPUs, so they get a
 // denser poster and a wider, stronger push.
-const TIERS = {
+export const TIERS = {
   // Apple device with 8+ cores
   ultra: {
     repelRadius: 190,
@@ -36,24 +36,29 @@ function gpuRenderer() {
   return renderer;
 }
 
-function detectTier() {
+export function detectTierName(search = typeof location !== 'undefined' ? location.search : '') {
   try {
+    if (search && search.includes('tier=')) {
+      const override = new URLSearchParams(search).get('tier');
+      if (override && Object.hasOwn(TIERS, override)) return override;
+    }
     const isMac = /Mac/.test(navigator.platform || '');
     // iPadOS reports itself as a Mac; touch support gives it away.
     const isIOS = /iPhone|iPad/.test(navigator.userAgent) || (isMac && navigator.maxTouchPoints > 1);
-    if (!isIOS && !/Apple/.test(gpuRenderer())) return TIERS.default;
+    if (!isIOS && !/Apple/.test(gpuRenderer())) return 'default';
 
     const cores = navigator.hardwareConcurrency || 4;
-    return (isMac || isIOS) && cores >= 8 ? TIERS.ultra : TIERS.apple;
+    return (isMac || isIOS) && cores >= 8 ? 'ultra' : 'apple';
   } catch {
-    return TIERS.default;
+    return 'default';
   }
 }
 
-export const tier = detectTier();
+export const tierName = detectTierName();
+export const tier = TIERS[tierName];
 
 /** Sampling step (in half-resolution raster pixels) between particles. */
-export function particleSpacing(shorterSide) {
+export function particleSpacing(shorterSide, activeTier = tier) {
   const index = SPACING_BREAKPOINTS.findIndex((max) => shorterSide <= max);
-  return tier.particleSpacing[index === -1 ? SPACING_BREAKPOINTS.length : index];
+  return activeTier.particleSpacing[index === -1 ? SPACING_BREAKPOINTS.length : index];
 }

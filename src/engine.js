@@ -178,12 +178,23 @@ export function createPosterEngine(canvas, size, onPosterChange) {
 
     /**
      * Advances and draws one frame, or does nothing if it is too soon for the next step.
-     * `timestamp` is the requestAnimationFrame time in ms.
+     * `timestamp` is the requestAnimationFrame time in ms. Returns true if a frame was drawn.
      */
     update(timestamp) {
-      if (!clock.shouldStep(timestamp)) return; // canvas keeps the last frame
+      if (!clock.shouldStep(timestamp)) return false; // canvas keeps the last frame
       stepParticles(particles, timestamp / 1000, repellers, tier);
-      renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha));
+      return renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha));
+    },
+
+    /** Snapshot of engine state for `?debug=1` telemetry (never called in default production mode). */
+    getStats() {
+      return {
+        rendererType: renderer.type,
+        particleCount: particles.length,
+        repellerCount: repellers.length,
+        viewport: { width: viewport.width, height: viewport.height },
+        posterText: variation?.text ?? ''
+      };
     }
   };
 }
