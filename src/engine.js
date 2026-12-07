@@ -22,6 +22,18 @@ const FRAME_SMOOTHING = 0.1; // weight of the newest frame in the running averag
 const MAX_FRAME_SAMPLE = 100; // ms; longer gaps (hidden tab, jank) don't count toward the average
 const STEP_EARLY_SLACK = 0.5; // ms; lets a step land on a frame that arrives a hair early
 
+// MediaPipe tracks 21 clustered landmarks per hand whose pushes add up. A single touch or
+// cursor is one point, so boost its strength and slightly widen its reach to feel comparable.
+const POINTER_RADIUS_SCALE = 1.15;
+const POINTER_STRENGTH_SCALE = 4.5;
+
+export function pointerRepelConfig(activeTier) {
+  return {
+    repelRadius: activeTier.repelRadius * POINTER_RADIUS_SCALE,
+    repelStrength: activeTier.repelStrength * POINTER_STRENGTH_SCALE
+  };
+}
+
 /**
  * Maps normalized hand landmarks to CSS pixels. The camera image is mirrored and cropped to
  * the screen's aspect ratio like `object-fit: cover`, so landmarks get the same crop.
@@ -119,6 +131,7 @@ export function createPosterEngine(canvas, size, onPosterChange) {
   let variation = null;
   let particles = [];
   let repellers = [];
+  let usePointerRepel = false;
   let timer = 0;
 
   function show(nextVariation, nextParticles) {
@@ -176,7 +189,14 @@ export function createPosterEngine(canvas, size, onPosterChange) {
      * @param videoWidth, videoHeight intrinsic size of the camera frame
      */
     setHands(hands, videoWidth, videoHeight) {
+      usePointerRepel = false;
       repellers = hands.length > 0 ? landmarksToScreen(hands, viewport, videoWidth, videoHeight) : [];
+    },
+
+    /** @param {{ x: number, y: number }[]} points active touch/pointer positions in CSS px */
+    setPointers(points) {
+      usePointerRepel = true;
+      repellers = points.length > 0 ? points.map(({ x, y }) => ({ x, y })) : [];
     },
 
     clearHands() {
@@ -189,7 +209,7 @@ export function createPosterEngine(canvas, size, onPosterChange) {
      */
     update(timestamp) {
       if (!clock.shouldStep(timestamp)) return false; // canvas keeps the last frame
-      stepParticles(particles, timestamp / 1000, repellers, tier);
+      stepParticles(particles, timestamp / 1000, repellers, usePointerRepel ? pointerRepelConfig(tier) : tier);
       return renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha));
     },
 
