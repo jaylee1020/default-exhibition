@@ -51,8 +51,18 @@ const ERROR_ALIASES = {
 const caption = document.querySelector('.caption');
 const splash = document.getElementById('splash');
 const errorScreen = document.getElementById('camera-error');
+const useTouch = document.getElementById('use-touch');
+
+let touchFallback = null;
 
 document.getElementById('retry').addEventListener('click', () => location.reload());
+useTouch?.addEventListener('click', () => {
+  const handler = touchFallback;
+  if (!handler) return;
+  touchFallback = null;
+  hideError();
+  handler();
+});
 
 /** Shows the current poster's text in a pill styled like its first word box. */
 export function showCaption({ text, palette, borderRadius }) {
@@ -68,24 +78,34 @@ export function hideSplash() {
   splash.hidden = true;
 }
 
-function showError({ title, lines }, error) {
+export function hideError() {
+  if (useTouch && document.activeElement === useTouch) {
+    useTouch.blur?.();
+  }
+  errorScreen.hidden = true;
+}
+
+function showError({ title, lines }, error, { allowTouchFallback = false } = {}) {
   document.getElementById('error-title').textContent = title;
   document.getElementById('error-message').replaceChildren(
     ...lines.map((line) => Object.assign(document.createElement('p'), { className: 'prompt', textContent: line }))
   );
   // The raw error name, so a visitor's screenshot says what actually failed.
   document.getElementById('error-code').textContent = error?.name ?? '';
+  if (useTouch) useTouch.hidden = !allowTouchFallback;
   errorScreen.hidden = false;
   hideSplash();
 }
 
 /** Explains a failed camera start. */
-export function showCameraError(error) {
+export function showCameraError(error, onUseWithoutCamera = null) {
+  touchFallback = typeof onUseWithoutCamera === 'function' ? onUseWithoutCamera : null;
   const name = ERROR_ALIASES[error?.name] ?? error?.name;
-  showError(CAMERA_ERRORS[name] ?? CAMERA_ERRORS.default, error);
+  showError(CAMERA_ERRORS[name] ?? CAMERA_ERRORS.default, error, { allowTouchFallback: true });
 }
 
 /** Shown when the camera started but the poster itself failed to start. */
 export function showStartupError(error) {
-  showError(STARTUP_ERROR, error);
+  touchFallback = null;
+  showError(STARTUP_ERROR, error, { allowTouchFallback: false });
 }

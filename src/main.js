@@ -1,5 +1,6 @@
 import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
+import { startTouchInput } from './touch.js';
 import { hideSplash, showCameraError, showCaption, showStartupError } from './ui.js';
 import { viewportSize } from './util.js';
 import { createVictoryDetector } from './victory.js';
@@ -47,10 +48,31 @@ function createNewFrameCheck(videoElement) {
 }
 
 /**
- * Animates the poster every frame. Hand tracking runs only on new camera frames, once
- * `recognizerReady` has resolved to a recognizer. Returns a function that stops the loop.
+ * Animates the poster every frame. When `recognizerReady` is provided, hand tracking runs on
+ * new camera frames once it resolves; when `null`, only the poster loop runs (touch fallback).
+ * Returns a function that stops the loop.
  */
 function runFrameLoop(engine, recognizerReady, telemetry) {
+  const updateEngine = (now) => {
+    if (telemetry) {
+      const t0 = performance.now();
+      const drew = engine.update(now);
+      telemetry.onUpdate(now, drew, performance.now() - t0, engine.getStats());
+    } else {
+      engine.update(now);
+    }
+  };
+
+  if (!recognizerReady) {
+    let frame = 0;
+    const tick = (now) => {
+      frame = requestAnimationFrame(tick);
+      updateEngine(now);
+    };
+    tick(performance.now());
+    return () => cancelAnimationFrame(frame);
+  }
+
   let recognizer = null;
   let frame = 0;
   recognizerReady.then((ready) => (recognizer = ready));
@@ -92,13 +114,7 @@ function runFrameLoop(engine, recognizerReady, telemetry) {
     // Schedule first so an unexpected error can't stop the animation for good, and draw before
     // hand tracking so a slow detection never holds back the poster (hands apply next frame).
     frame = requestAnimationFrame(tick);
-    if (telemetry) {
-      const t0 = performance.now();
-      const drew = engine.update(now);
-      telemetry.onUpdate(now, drew, performance.now() - t0, engine.getStats());
-    } else {
-      engine.update(now);
-    }
+    updateEngine(now);
     const hasVideoFrame =
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
@@ -129,8 +145,9 @@ function requestFullscreen() {
 }
 
 /** Click or F: fullscreen. Space / Enter / →: `onNext`. Works from the very first frame. */
-function bindControls(onNext) {
+function bindControls(onNext, allowClickFullscreen = () => true) {
   document.addEventListener('click', (event) => {
+    if (!allowClickFullscreen()) return;
     if (!event.target?.closest?.('#camera-error')) requestFullscreen();
   });
 
@@ -220,11 +237,16 @@ async function boot(replay, telemetry) {
   }
 
   let engine = null;
-  bindControls(() => {
-    if (!engine) return false;
-    engine.next();
-    return true;
-  });
+  let touchMode = false;
+  let cameraFailed = false;
+  bindControls(
+    () => {
+      if (!engine) return false;
+      engine.next();
+      return true;
+    },
+    () => !touchMode
+  );
 
   // Hand tracking is imported lazily so that, if it fails to load, the poster still runs. The
   // import starts now but resolves only after the poster engine below has read the GPU name
@@ -255,7 +277,9 @@ async function boot(replay, telemetry) {
             return null;
           })
   ).then((ready) => {
-    telemetry?.onMediaPipeReady(performance.now(), ready ? (replay ? 'replay' : 'ready') : 'unavailable');
+    if (!cameraFailed) {
+      telemetry?.onMediaPipeReady(performance.now(), ready ? (replay ? 'replay' : 'ready') : 'unavailable');
+    }
     return ready;
   });
 
@@ -265,10 +289,22 @@ async function boot(replay, telemetry) {
     await startCamera(video);
     telemetry?.onCameraReady(performance.now());
   } catch (error) {
+    cameraFailed = true;
     stopLoop();
     recognizerReady.then((recognizer) => recognizer?.close());
     console.error(error);
-    showCameraError(error);
+    showCameraError(error, () => {
+      if (touchMode) return;
+      touchMode = true;
+      shell.classList.add('touch-mode');
+      engine.clearHands();
+      startTouchInput(shell, (points) => {
+        engine.setPointers(points);
+        telemetry?.onPointers?.(points.length, engine.getStats());
+      });
+      runFrameLoop(engine, null, telemetry);
+      telemetry?.onTouchMode?.(performance.now(), engine.getStats());
+    });
   }
 }
 

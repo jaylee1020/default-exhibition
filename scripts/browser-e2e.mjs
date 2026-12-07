@@ -244,7 +244,7 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
     await overPage.close();
   }
 
-  // 3b. Fatal camera errors show `#camera-error` with expected title and raw code.
+  // 3b. Fatal camera errors show `#camera-error` with expected title, raw code, and touch fallback button.
   for (const [errName, expectedTitle] of [
     ['NotAllowedError', 'CAMERA ACCESS NEEDED'],
     ['NotFoundError', 'NO CAMERA FOUND']
@@ -265,7 +265,8 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
                 return {
                   splashHidden: document.getElementById('splash')?.hidden,
                   title: document.getElementById('error-title')?.textContent,
-                  code: document.getElementById('error-code')?.textContent
+                  code: document.getElementById('error-code')?.textContent,
+                  useTouchHidden: document.getElementById('use-touch')?.hidden
                 };
               })()`
             )
@@ -274,7 +275,11 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
       );
       check(
         `error-ui-${errName}`,
-        Boolean(shown) && shown.splashHidden === true && shown.title === expectedTitle && shown.code === errName,
+        Boolean(shown) &&
+          shown.splashHidden === true &&
+          shown.title === expectedTitle &&
+          shown.code === errName &&
+          shown.useTouchHidden === false,
         shown
       );
     } finally {
@@ -566,6 +571,234 @@ async function suiteProdZeroOverhead(cdp, port, checks, requests) {
   if (!asJson) console.log(`prod-default: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
+/** 8. Camera-free touch/pointer fallback mode (session-only, explicit opt-in from #camera-error). */
+async function suiteTouchFallback(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `touch-fallback:${id}`, pass: Boolean(pass), detail });
+
+  // 8a. Mobile touch flow from OverconstrainedError -> #use-touch -> multi-touch repel -> timeout persistence.
+  const mPage = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=camera-error-OverconstrainedError&debug=1&tier=default&seed=1337`,
+    viewport: { width: 390, height: 844, dpr: 2, mobile: true },
+    grantCamera: false
+  });
+  try {
+    await mPage.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    const errUi = await waitFor(
+      () =>
+        mPage
+          .evaluate(
+            `(() => {
+              const screen = document.getElementById('camera-error');
+              const btn = document.getElementById('use-touch');
+              const code = document.getElementById('error-code');
+              if (!screen || screen.hidden || !btn || btn.hidden) return null;
+              const btnRect = btn.getBoundingClientRect();
+              const codeRect = code.getBoundingClientRect();
+              return {
+                title: document.getElementById('error-title')?.textContent,
+                code: code?.textContent,
+                width: btnRect.width,
+                height: btnRect.height,
+                belowCode: btnRect.top >= codeRect.bottom - 1
+              };
+            })()`
+          )
+          .catch(() => null),
+      { timeoutMs: 10000, intervalMs: 100 }
+    );
+    check(
+      'mobile-error-shows-button',
+      Boolean(errUi) &&
+        errUi.title === 'NO CAMERA AVAILABLE' &&
+        errUi.code === 'OverconstrainedError' &&
+        errUi.width >= 44 &&
+        errUi.height >= 44 &&
+        errUi.belowCode,
+      errUi
+    );
+
+    await mPage.evaluate(`document.getElementById('use-touch').click()`);
+    const entered = await waitFor(
+      () =>
+        mPage
+          .evaluate(
+            `(() => {
+              const m = window.__debugMetrics?.snapshot();
+              const errHidden = document.getElementById('camera-error')?.hidden === true;
+              const hasClass = document.querySelector('.app-shell')?.classList.contains('touch-mode') === true;
+              return errHidden && hasClass && m?.inputMode === 'touch' && m?.draws > 10 ? m : null;
+            })()`
+          )
+          .catch(() => null),
+      { timeoutMs: 10000, intervalMs: 100 }
+    );
+    check(
+      'touch-mode-entered',
+      Boolean(entered) &&
+        entered.inputMode === 'touch' &&
+        entered.mediapipeStatus === 'disabled' &&
+        entered.hands.trackingActive === false,
+      entered ? { inputMode: entered.inputMode, mediapipeStatus: entered.mediapipeStatus, trackingActive: entered.hands.trackingActive } : null
+    );
+
+    await sleep(300);
+    const baselinePng = await mPage.screenshotPng();
+    const baselineAnalysis = analyzeImage(baselinePng);
+    check('touch-baseline-non-solid', baselineAnalysis.isNonSolid, baselineAnalysis);
+
+    await mPage.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: 195, y: 422, id: 1 }]
+    });
+    await sleep(80);
+    await mPage.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: 195, y: 400, id: 1 }]
+    });
+    const singleTouch = await waitFor(
+      () => mPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 1'),
+      { timeoutMs: 4000, intervalMs: 50 }
+    );
+    // Hold longer than HANDS_TIMEOUT (500 ms) to confirm active touch is never cleared by camera timeout.
+    await sleep(650);
+    const persistedRepellers = await mPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount');
+    check('touch-persists-past-timeout', Boolean(singleTouch) && persistedRepellers === 1, {
+      singleTouch,
+      persistedRepellers
+    });
+
+    const touchPng = await mPage.screenshotPng();
+    const touchDelta = compareImages(baselinePng, touchPng);
+    check('touch-repel-pixel-delta', touchDelta.changedPixels > 20, touchDelta);
+
+    await mPage.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: 195, y: 400, id: 1 },
+        { x: 120, y: 300, id: 2 }
+      ]
+    });
+    const multiTouch = await waitFor(
+      () => mPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 2'),
+      { timeoutMs: 4000, intervalMs: 50 }
+    );
+    check('multi-touch-tracks-two-pointers', Boolean(multiTouch), { multiTouch });
+
+    await mPage.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const clearedTouch = await waitFor(
+      () => mPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 0'),
+      { timeoutMs: 4000, intervalMs: 50 }
+    );
+    check('touch-end-clears-repellers', Boolean(clearedTouch), { clearedTouch });
+
+    const mobileErrors = filterRealErrors(await mPage.evaluate('window.__debugMetrics.snapshot().errors'), [
+      /Simulated OverconstrainedError/,
+      /OverconstrainedError/
+    ]);
+    check('no-mobile-errors', mobileErrors.length === 0, mobileErrors);
+  } finally {
+    await mPage.close();
+  }
+
+  // 8b. Desktop mouse hover/drag, Space poster swap, no click-fullscreen, and reload resets to camera-first.
+  const dPage = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=camera-error-NotAllowedError&debug=1&tier=default&seed=1337`,
+    viewport: { width: 960, height: 600, dpr: 1 },
+    grantCamera: false
+  });
+  try {
+    const readyErr = await waitFor(
+      () => dPage.evaluate(`document.getElementById('camera-error')?.hidden === false && document.getElementById('use-touch')?.hidden === false`),
+      { timeoutMs: 8000, intervalMs: 100 }
+    );
+    check('desktop-error-ready', Boolean(readyErr), { readyErr });
+
+    await dPage.evaluate(`document.getElementById('use-touch').click()`);
+    await waitFor(
+      () => dPage.evaluate(`window.__debugMetrics?.snapshot().inputMode === 'touch' && window.__debugMetrics?.draws > 10`),
+      { timeoutMs: 10000, intervalMs: 100 }
+    );
+    await sleep(300);
+    const baselinePng = await dPage.screenshotPng();
+
+    await dPage.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 480, y: 300 });
+    const hovered = await waitFor(
+      () => dPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 1'),
+      { timeoutMs: 4000, intervalMs: 50 }
+    );
+    await sleep(350);
+    const hoverPng = await dPage.screenshotPng();
+    const hoverDelta = compareImages(baselinePng, hoverPng);
+    check('desktop-hover-repels', Boolean(hovered) && hoverDelta.changedPixels > 20, { hovered, ...hoverDelta });
+
+    await dPage.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 480, y: 300, button: 'left', clickCount: 1 });
+    await dPage.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 520, y: 320, button: 'left', buttons: 1 });
+    const dragged = await waitFor(
+      () => dPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 1'),
+      { timeoutMs: 4000, intervalMs: 50 }
+    );
+    await dPage.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 520, y: 320, button: 'left', clickCount: 1 });
+    const released = await waitFor(
+      () => dPage.evaluate('window.__debugMetrics.snapshot().hands.repellerCount === 0'),
+      { timeoutMs: 4000, intervalMs: 50 }
+    );
+    const isFullscreen = await dPage.evaluate('Boolean(document.fullscreenElement ?? document.webkitFullscreenElement)');
+    check('desktop-drag-and-no-fullscreen', Boolean(dragged) && Boolean(released) && isFullscreen === false, {
+      dragged,
+      released,
+      isFullscreen
+    });
+
+    const captionBefore = await dPage.evaluate(`document.querySelector('.caption')?.textContent ?? ''`);
+    await dPage.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    await dPage.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+    await sleep(250);
+    const afterKey = await dPage.evaluate(`({
+      caption: document.querySelector('.caption')?.textContent ?? '',
+      swaps: window.__debugMetrics.snapshot().events.posterSwaps,
+      errors: window.__debugMetrics.snapshot().errors
+    })`);
+    check(
+      'keyboard-swap-in-touch-mode',
+      afterKey.swaps >= 1 && Boolean(afterKey.caption) && afterKey.caption !== captionBefore,
+      { swaps: afterKey.swaps, changed: afterKey.caption !== captionBefore }
+    );
+
+    const desktopErrors = filterRealErrors(afterKey.errors, [/Simulated NotAllowedError/, /NotAllowedError/]);
+    check('no-desktop-errors', desktopErrors.length === 0, desktopErrors);
+
+    await dPage.send('Page.reload');
+    const reloadedErr = await waitFor(
+      () =>
+        dPage
+          .evaluate(
+            `(() => {
+              const el = document.getElementById('camera-error');
+              if (!el || el.hidden) return null;
+              return {
+                code: document.getElementById('error-code')?.textContent,
+                useTouchHidden: document.getElementById('use-touch')?.hidden
+              };
+            })()`
+          )
+          .catch(() => null),
+      { timeoutMs: 10000, intervalMs: 100 }
+    );
+    check(
+      'reload-stays-camera-first',
+      Boolean(reloadedErr) && reloadedErr.code === 'NotAllowedError' && reloadedErr.useTouchHidden === false,
+      reloadedErr
+    );
+  } finally {
+    await dPage.close();
+  }
+
+  if (!asJson) console.log(`touch-fallback: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
 async function main() {
   const watchdog = setTimeout(() => {
     console.error('browser-e2e did not finish within 10 minutes');
@@ -586,7 +819,8 @@ async function main() {
     ['webgl-invariants', () => suiteWebGLInvariants(cdp, port, checks)],
     ['canvas2d-fallback', () => suiteCanvas2DFallback(cdp, port, checks)],
     ['step-pacing', () => suiteStepPacing(cdp, port, checks)],
-    ['prod-default', () => suiteProdZeroOverhead(cdp, port, checks, requests)]
+    ['prod-default', () => suiteProdZeroOverhead(cdp, port, checks, requests)],
+    ['touch-fallback', () => suiteTouchFallback(cdp, port, checks)]
   ];
 
   try {

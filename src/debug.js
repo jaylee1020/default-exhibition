@@ -122,6 +122,8 @@ let firstPosterText = '';
 let posterText = '';
 let mediapipeStatus = 'loading';
 let cameraMetadataEvents = 0;
+let inputMode = 'camera';
+let pointerCount = 0;
 
 function describe(value) {
   if (value instanceof Error || value instanceof DOMException || value?.name === 'OverconstrainedError') {
@@ -256,6 +258,8 @@ function buildMetrics() {
     updateMs: updateTimes.summary(),
     detectMs: detectTimes.summary(),
     timings: { ...timings },
+    inputMode,
+    pointerCount,
     mediapipeStatus,
     hands: { ...hands, lastGestures: [...hands.lastGestures] },
     events: { ...events },
@@ -347,6 +351,20 @@ window.__debugHook = {
     hands.count = 0;
     hands.lastGestures = [];
     syncEngineStats(stats);
+  },
+  onTouchMode(_now, stats) {
+    inputMode = 'touch';
+    mediapipeStatus = 'disabled';
+    hands.trackingActive = false;
+    hands.count = 0;
+    hands.lastGestures = [];
+    syncEngineStats(stats);
+    addLine('touch mode active (camera bypassed)');
+    Object.assign(debugMetrics, buildMetrics());
+  },
+  onPointers(count, stats) {
+    pointerCount = count;
+    syncEngineStats(stats);
   }
 };
 
@@ -375,7 +393,7 @@ setInterval(() => {
     `canvas ${canvas?.width}x${canvas?.height} (${canvas?.style.width} x ${canvas?.style.height}) ${rendererType} ${particleCount}p`,
     `viewport ${innerWidth}x${innerHeight} vv ${Math.round(visualViewport?.height ?? 0)} dpr ${devicePixelRatio} tier ${tierName}`,
     `frame p50 ${snap.frameTimeMs.p50}ms p95 ${snap.frameTimeMs.p95}ms · update ${snap.updateMs.p95}ms · detect ${snap.detectMs.p95}ms`,
-    `camera ${video?.videoWidth}x${video?.videoHeight} ready ${video?.readyState} paused ${video?.paused}`,
+    `camera ${video?.videoWidth}x${video?.videoHeight} ready ${video?.readyState} paused ${video?.paused} mode ${inputMode}`,
     `splash ${visible('splash')}  error ${visible('camera-error')}  visibility ${document.visibilityState}`,
     navigator.userAgent
   ].join('\n');

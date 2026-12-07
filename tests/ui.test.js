@@ -17,8 +17,15 @@ function makeElement(tag = 'div') {
     style: {},
     children: [],
     listeners: {},
+    blurred: false,
     addEventListener(type, fn) {
       this.listeners[type] = fn;
+    },
+    blur() {
+      this.blurred = true;
+      if (globalThis.document.activeElement === this) {
+        globalThis.document.activeElement = null;
+      }
     },
     replaceChildren(...nodes) {
       this.children = nodes;
@@ -33,16 +40,18 @@ const elements = {
   'error-title': makeElement('h1'),
   'error-message': makeElement('div'),
   'error-code': makeElement('p'),
-  retry: makeElement('button')
+  retry: makeElement('button'),
+  'use-touch': Object.assign(makeElement('button'), { hidden: true })
 };
 
 globalThis.document = {
+  activeElement: null,
   querySelector: (selector) => (selector === '.caption' ? elements.caption : null),
   getElementById: (id) => elements[id] ?? null,
   createElement: (tag) => makeElement(tag)
 };
 
-const { hideSplash, showCameraError, showCaption, showStartupError } = await import('../src/ui.js');
+const { hideError, hideSplash, showCameraError, showCaption, showStartupError } = await import('../src/ui.js');
 
 function contrast(a, b) {
   const lum = (hex) => {
@@ -64,29 +73,76 @@ test('showCameraError maps aliases, displays raw error name, reveals error scree
   assert.equal(elements['error-title'].textContent, 'CAMERA ACCESS NEEDED');
   assert.equal(elements['error-code'].textContent, 'SecurityError');
   assert.equal(elements['camera-error'].hidden, false);
+  assert.equal(elements['use-touch'].hidden, false);
   assert.equal(elements.splash.hidden, true);
   assert.ok(elements['error-message'].children.length > 0);
 
   showCameraError(new DOMException('busy', 'AbortError'));
   assert.equal(elements['error-title'].textContent, 'CAMERA IN USE');
   assert.equal(elements['error-code'].textContent, 'AbortError');
+  assert.equal(elements['use-touch'].hidden, false);
 
   showCameraError(new DOMException('missing', 'OverconstrainedError'));
   assert.equal(elements['error-title'].textContent, 'NO CAMERA AVAILABLE');
+  assert.equal(elements['use-touch'].hidden, false);
+
+  showCameraError(new DOMException('none', 'NotFoundError'));
+  assert.equal(elements['error-title'].textContent, 'NO CAMERA FOUND');
+  assert.equal(elements['use-touch'].hidden, false);
+
+  showCameraError(new DOMException('unsupported', 'NotSupportedError'));
+  assert.equal(elements['error-title'].textContent, 'CAMERA NOT SUPPORTED');
+  assert.equal(elements['use-touch'].hidden, false);
 
   showCameraError(new Error('weird'));
   assert.equal(elements['error-title'].textContent, 'CAMERA UNAVAILABLE');
   assert.equal(elements['error-code'].textContent, 'Error');
+  assert.equal(elements['use-touch'].hidden, false);
 });
 
-test('showStartupError displays startup failure and hides splash', () => {
+test('clicking use-touch hides camera error and invokes fallback callback once', () => {
+  let calls = 0;
+  showCameraError(new DOMException('missing', 'OverconstrainedError'), () => {
+    calls++;
+  });
+  assert.equal(elements['camera-error'].hidden, false);
+  assert.equal(elements['use-touch'].hidden, false);
+
+  elements['use-touch'].listeners.click();
+  assert.equal(calls, 1);
+  assert.equal(elements['camera-error'].hidden, true);
+
+  elements['use-touch'].listeners.click();
+  assert.equal(calls, 1);
+});
+
+test('showStartupError displays startup failure, hides splash, hides use-touch, and clears fallback handler', () => {
+  let calls = 0;
+  showCameraError(new DOMException('blocked', 'NotAllowedError'), () => {
+    calls++;
+  });
   elements.splash.hidden = false;
   elements['camera-error'].hidden = true;
   showStartupError(new TypeError('boom'));
   assert.equal(elements['error-title'].textContent, "COULDN'T START");
   assert.equal(elements['error-code'].textContent, 'TypeError');
   assert.equal(elements['camera-error'].hidden, false);
+  assert.equal(elements['use-touch'].hidden, true);
   assert.equal(elements.splash.hidden, true);
+
+  elements['use-touch'].listeners.click();
+  assert.equal(calls, 0);
+});
+
+test('hideError hides error screen and blurs focused use-touch button', () => {
+  elements['camera-error'].hidden = false;
+  elements['use-touch'].blurred = false;
+  globalThis.document.activeElement = elements['use-touch'];
+
+  hideError();
+  assert.equal(elements['camera-error'].hidden, true);
+  assert.equal(elements['use-touch'].blurred, true);
+  assert.equal(globalThis.document.activeElement, null);
 });
 
 test('showCaption sets legible text color, rounded border radius, and unhides caption', () => {

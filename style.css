@@ -45,6 +45,7 @@ body {
   -webkit-user-select: none;
   user-select: none;
   touch-action: none;
+  overscroll-behavior: none;
 }
 
 .app-shell.kiosk {
@@ -182,28 +183,44 @@ body {
   animation: blink 1s steps(1) infinite;
 }
 
-#retry {
+#retry,
+#use-touch {
   appearance: none;
   min-width: 44px;
   min-height: 44px;
-  flex: none;
-  margin: -10px -12px -10px 0;
   padding: 10px 12px;
   border: 0;
   background: transparent;
   font: inherit;
-  color: rgba(var(--ink-rgb), 0.64);
   cursor: pointer;
   transition: color 180ms ease;
 }
 
+#retry {
+  flex: none;
+  margin: -10px -12px -10px 0;
+  color: rgba(var(--ink-rgb), 0.64);
+}
+
+#use-touch {
+  display: inline-flex;
+  align-items: center;
+  margin: 24px 0 0 -12px;
+  color: rgba(var(--ink-rgb), 0.56);
+  text-align: left;
+}
+
 #retry:hover,
 #retry:active,
-#retry:focus-visible {
+#retry:focus-visible,
+#use-touch:hover,
+#use-touch:active,
+#use-touch:focus-visible {
   color: rgba(var(--ink-rgb), 0.96);
 }
 
-#retry:focus-visible {
+#retry:focus-visible,
+#use-touch:focus-visible {
   outline: 1px solid currentColor;
   outline-offset: -4px;
   border-radius: 2px;

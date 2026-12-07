@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createStepClock, landmarksToScreen } from '../src/engine.js';
+import { TIERS } from '../src/device.js';
+import { createStepClock, landmarksToScreen, pointerRepelConfig } from '../src/engine.js';
+import { createParticle, stepParticles } from '../src/particles.js';
 
 const close = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 1e-6, `${label}: ${actual} != ${expected}`);
 
@@ -79,4 +81,37 @@ test('forceNext makes the next frame step even when it is early', () => {
   const { time } = countSteps(clock, { interval: 1000 / 144, frames: 300 });
   clock.forceNext();
   assert.equal(clock.shouldStep(time + 0.1), true);
+});
+
+test('pointerRepelConfig boosts single-point repulsion across tiers and keeps simulation finite and recoverable', () => {
+  for (const tierName of ['default', 'apple', 'ultra']) {
+    const base = TIERS[tierName];
+    const boosted = pointerRepelConfig(base);
+    assert.ok(boosted.repelRadius > base.repelRadius, `${tierName} radius should widen`);
+    assert.ok(boosted.repelStrength > base.repelStrength * 3, `${tierName} strength should boost`);
+  }
+
+  const pointerCfg = pointerRepelConfig(TIERS.default);
+  const setupParticle = () =>
+    Object.assign(createParticle(130, 100, 0xffffff), {
+      phase: 0,
+      invMass: 1,
+      spring: 0.1,
+      damping: 0.8
+    });
+
+  const pPointer = setupParticle();
+  const pLandmark = setupParticle();
+  const repeller = [{ x: 100, y: 100 }];
+
+  stepParticles([pPointer], 0, repeller, pointerCfg);
+  stepParticles([pLandmark], 0, repeller, TIERS.default);
+
+  assert.ok(pPointer.x - 130 > (pLandmark.x - 130) * 3, 'single pointer should push noticeably further than 1 raw landmark');
+  assert.ok(Number.isFinite(pPointer.x) && Number.isFinite(pPointer.y));
+
+  for (let i = 1; i <= 150; i++) {
+    stepParticles([pPointer], i / 60, [], pointerCfg);
+  }
+  assert.ok(Math.hypot(pPointer.x - pPointer.homeX, pPointer.y - pPointer.homeY) < 3, 'particle returns home after pointer lifts');
 });
