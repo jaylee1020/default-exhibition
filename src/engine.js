@@ -11,6 +11,7 @@ import { makeVariation } from './variation.js';
 const POSTER_INTERVAL = 12000; // ms
 const BACKGROUND_FADE_STEP = 0.008; // per step: a fade takes ~2 s
 const FADE_HIGHLIGHT = 0.08; // extra background brightness at the start of a fade
+const CANVAS2D_MIN_SPACING = 2; // Canvas 2D fills every particle on the CPU, so it stays sparser
 
 // The simulation is tuned per step at 60 Hz. Displays at ~60 Hz or slower step every frame,
 // however jittery their timestamps. Faster displays (75–144 Hz) would run it too fast, so
@@ -127,6 +128,12 @@ export function createPosterEngine(canvas, size, onPosterChange) {
     onPosterChange({ text, palette, borderRadius });
   }
 
+  function makePosterVariation() {
+    const next = makeVariation(viewport);
+    if (renderer.type === 'canvas2d') next.particleSpacing = Math.max(next.particleSpacing, CANVAS2D_MIN_SPACING);
+    return next;
+  }
+
   function restartTimer() {
     clearInterval(timer);
     timer = setInterval(morphToNewPoster, POSTER_INTERVAL);
@@ -135,7 +142,7 @@ export function createPosterEngine(canvas, size, onPosterChange) {
   /** Morphs the current particles into a fresh poster. */
   function morphToNewPoster() {
     if (document.hidden) return;
-    const next = makeVariation(viewport);
+    const next = makePosterVariation();
     const center = { x: viewport.width / 2, y: viewport.height / 2 };
     background.fadeTo(hexToRgb(next.palette.canvas));
     show(next, morphParticles(particles, renderPosterParticles(viewport, next), center));
@@ -145,7 +152,7 @@ export function createPosterEngine(canvas, size, onPosterChange) {
   function resize(nextSize) {
     viewport = nextSize;
     renderer.resize(viewport);
-    const next = makeVariation(viewport);
+    const next = makePosterVariation();
     background.jumpTo(hexToRgb(next.palette.canvas));
     show(next, renderPosterParticles(viewport, next));
     // Resizing clears the canvas backing store, so draw on the very next frame.

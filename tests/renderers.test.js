@@ -253,8 +253,7 @@ test('Canvas 2D batches particles into one fill() per distinct color', () => {
     setTransform() {},
     fillRect() {},
     beginPath() {},
-    moveTo() {},
-    arc() {},
+    rect() {},
     fill() {
       fillCalls++;
       seenStyles.push(this.fillStyle);
