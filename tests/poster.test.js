@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { layoutBoxes, MIN_ALPHA, RASTER_SCALE, SAFE_MARGIN, sampleParticles } from '../src/poster.js';
+import { corners, layoutPoster, MIN_ALPHA, quadsOverlap, RASTER_SCALE, safeArea, sampleParticles, TOP_LAYER } from '../src/poster.js';
 import { makeVariation } from '../src/variation.js';
 
 /** A raster whose every pixel is opaque and encodes its own coordinates in red and green. */
@@ -44,47 +44,91 @@ test('sampling skips faint pixels', () => {
   assert.equal(sampleParticles(pixels, 4, 4, 1).length, 8);
 });
 
-/** Canvas stand-in for layout: every character is 0.6em wide. */
+test('glyphs are sampled on their own finer grid, drawn on top, and clear the box under their halo', () => {
+  // 4x4 half-resolution box raster, all opaque grey.
+  const pixels = new Uint8ClampedArray(4 * 4 * 4);
+  for (let i = 0; i < 16; i++) pixels.set([100, 100, 100, 255], i * 4);
+  // Full-resolution (8x8) glyph raster: one white pixel at (2, 2).
+  const glyphs = new Uint8ClampedArray(8 * 8 * 4);
+  glyphs.set([255, 255, 255, 255], (2 * 8 + 2) * 4);
+  // Halo covers the box raster pixel (1, 1).
+  const halo = new Uint8ClampedArray(4 * 4 * 4);
+  halo[(1 * 4 + 1) * 4 + 3] = 255;
+
+  const particles = sampleParticles(pixels, 4, 4, 1, { glyphs, textStep: 1, halo });
+  const boxes = particles.filter((p) => !(p.color & TOP_LAYER));
+  const text = particles.filter((p) => p.color & TOP_LAYER);
+  assert.equal(boxes.length, 15, 'the haloed box point is skipped');
+  assert.ok(!boxes.some((p) => p.homeX === 2 && p.homeY === 2));
+  assert.equal(text.length, 1);
+  assert.deepEqual([text[0].homeX, text[0].homeY, text[0].color & 0xffffff], [2, 2, 0xffffff]);
+  assert.ok(particles.indexOf(text[0]) > particles.indexOf(boxes.at(-1)), 'glyphs come after boxes');
+});
+
+/** Canvas stand-in for layout: every character is 0.6em wide at the variation's font size. */
 const measuringContext = (variation) => ({ measureText: () => ({ width: variation.fontSize * 0.6 }) });
 
 const SCREENS = [
   { width: 320, height: 568 },
+  { width: 390, height: 664 },
   { width: 390, height: 844 },
   { width: 844, height: 390 },
   { width: 1024, height: 1366 },
   { width: 1920, height: 1080 },
   { width: 3840, height: 2160 }
 ];
+const CAPTION = { top: 20, bottom: 60 };
 
-function assertBoxesPlaced(size, variation) {
-  const boxes = layoutBoxes(measuringContext(variation), size, variation);
-  assert.equal(boxes.length, variation.words.length);
+function assertPosterPlaced(size, variation, insets = CAPTION) {
+  const original = variation.words.slice();
+  const layout = layoutPoster(measuringContext(variation), size, variation, insets);
+  const label = `${size.width}x${size.height}`;
 
-  const marginX = size.width * SAFE_MARGIN;
-  const marginY = size.height * SAFE_MARGIN;
-  for (const box of boxes) {
-    const [minX, maxX] = [marginX + box.width / 2, size.width - marginX - box.width / 2];
-    const [minY, maxY] = [marginY + box.height / 2, size.height - marginY - box.height / 2];
-    const label = `${size.width}x${size.height} "${box.word}"`;
-    if (minX <= maxX) assert.ok(box.x >= minX - 1e-6 && box.x <= maxX + 1e-6, `${label} x=${box.x}`);
-    else assert.ok(Math.abs(box.x - size.width / 2) < 1e-6, `${label} oversized box not centred`);
-    if (minY <= maxY) assert.ok(box.y >= minY - 1e-6 && box.y <= maxY + 1e-6, `${label} y=${box.y}`);
-    else assert.ok(Math.abs(box.y - size.height / 2) < 1e-6, `${label} oversized box not centred`);
-    assert.ok(Number.isFinite(box.tilt) && Math.abs(box.tilt) <= variation.maxTiltDegrees);
-    assert.ok(variation.palette.boxes.includes(box.color));
+  assert.deepEqual(layout.words, original.slice(0, layout.words.length), `${label} words are a prefix`);
+  assert.ok(layout.words.length >= Math.min(original.length, variation.minWords), `${label} kept ${layout.words.length}`);
+  assert.equal(layout.boxes.length, layout.words.length);
+  // Words are only dropped to keep the type at minFontSize, unless the excerpt hits minWords first.
+  if (layout.words.length < original.length && layout.words.length > variation.minWords) {
+    assert.ok(layout.fontSize >= variation.minFontSize - 1e-6, `${label} dropped words but font is ${layout.fontSize}`);
   }
+
+  const area = safeArea(size, insets);
+  assert.ok(area.bottom <= size.height - insets.bottom, `${label} safe area overlaps the caption band`);
+  const quads = layout.boxes.map((box) => corners(box));
+  layout.boxes.forEach((box, i) => {
+    assert.ok(Math.abs(box.tilt) <= variation.maxTiltDegrees + 1e-9);
+    assert.ok(variation.palette.boxes.includes(box.color));
+    const fits = box.width <= area.right - area.left && box.height <= area.bottom - area.top;
+    if (fits && box.tilt === 0) {
+      for (const [x, y] of quads[i]) {
+        assert.ok(x >= area.left - 1e-6 && x <= area.right + 1e-6 && y >= area.top - 1e-6 && y <= area.bottom + 1e-6, `${label} "${box.word}" leaves the safe area`);
+      }
+    }
+    for (let j = 0; j < i; j++) {
+      assert.ok(!quadsOverlap(quads[i], quads[j]), `${label} "${box.word}" overlaps "${layout.boxes[j].word}"`);
+    }
+  });
 }
 
-test('word boxes stay inside the safe margin', () => {
+test('word boxes fit the safe area above the caption without overlapping', () => {
   for (const size of SCREENS) {
-    for (let run = 0; run < 150; run++) assertBoxesPlaced(size, makeVariation(size));
+    for (let run = 0; run < 150; run++) assertPosterPlaced(size, makeVariation(size));
   }
 });
 
-test('word boxes larger than the safe area are centred instead', () => {
-  for (const size of [SCREENS[0], SCREENS[2]]) {
+test('phones get type at least minFontSize unless the excerpt is already at minWords', () => {
+  for (let run = 0; run < 200; run++) {
+    const size = { width: 390, height: 664 };
+    const variation = makeVariation(size);
+    const layout = layoutPoster(measuringContext(variation), size, variation, CAPTION);
+    if (layout.words.length > variation.minWords) assert.ok(layout.fontSize >= variation.minFontSize - 1e-6, `${layout.fontSize}`);
+  }
+});
+
+test('oversized words still produce non-overlapping boxes', () => {
+  for (const size of [SCREENS[0], SCREENS[3]]) {
     for (let run = 0; run < 50; run++) {
-      assertBoxesPlaced(size, { ...makeVariation(size), fontSize: 360, paddingX: 40, paddingY: 30 });
+      assertPosterPlaced(size, { ...makeVariation(size), fontSize: 360, paddingX: 40, paddingY: 30 });
     }
   }
 });

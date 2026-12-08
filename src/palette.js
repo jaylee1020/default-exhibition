@@ -35,6 +35,11 @@ function blackOrWhiteOn(background) {
   return luminance(hexToRgb(background)) > 0.179 ? '#000000' : '#ffffff';
 }
 
+/** Whether `a` is darker than `b` (WCAG relative luminance). */
+export function isDarker(a, b) {
+  return luminance(hexToRgb(a)) < luminance(hexToRgb(b));
+}
+
 /** `preferred` if it is legible on `background`, otherwise black or white. */
 export function readableTextColor(background, preferred) {
   return contrastRatio(background, preferred) >= TEXT_CONTRAST ? preferred : blackOrWhiteOn(background);
@@ -47,7 +52,8 @@ export function generatePalette() {
   const textCandidates = colors.filter((c) => c !== canvas && contrastRatio(canvas, c) >= TEXT_CONTRAST);
   const text = textCandidates.length > 0 ? randomFrom(textCandidates) : blackOrWhiteOn(canvas);
 
-  const others = colors.filter((c) => c !== canvas && c !== text);
+  // The canvas is always drawn dimmed towards black, so a black box would vanish into it.
+  const others = colors.filter((c) => c !== canvas && c !== text && c !== '#000000');
   const boxCandidates = others.filter((c) => contrastRatio(c, text) >= BOX_CONTRAST);
   const boxes = shuffle(boxCandidates.length > 0 ? boxCandidates : others);
 

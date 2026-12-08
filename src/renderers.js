@@ -4,7 +4,10 @@
 //
 // Shared interface:
 //   resize({ width, height })            size the canvas in CSS px (backing store uses DPR ≤ 2)
-//   draw(particles, radius, background)  positions in CSS px, background as [r, g, b] 0–255
+//   draw(particles, radius, background, backdrop?)
+//                                        positions in CSS px, background as [r, g, b] 0–255;
+//                                        backdrop ({ canvas, version }) is painted under the
+//                                        particles, re-uploaded only when `version` changes
 
 import { syncTierFromRenderer } from './device.js';
 
@@ -12,7 +15,8 @@ const MAX_DEVICE_PIXEL_RATIO = 2;
 const CONTEXT_OPTIONS = { alpha: false, desynchronized: true };
 // Canvas 2D groups colors that differ only in the low 3 bits per channel (antialiased word-box
 // edges) into one fill(), which cuts its fill() count several-fold.
-const COLOR_BUCKET = 0xf8f8f8;
+// Bit 24 (poster.js TOP_LAYER) is part of the key so glyph particles sort, and draw, last.
+const COLOR_BUCKET = 0x1f8f8f8;
 
 export const VERTEX_SHADER = `
 attribute vec2 position;
@@ -44,6 +48,25 @@ void main() {
   gl_FragColor = vec4(vColor * coverage, coverage);
 }`;
 
+// Full-screen textured quad for the backdrop canvas (premultiplied on upload).
+export const BACKDROP_VERTEX_SHADER = `
+attribute vec2 corner;
+varying vec2 uv;
+
+void main() {
+  gl_Position = vec4(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0);
+  uv = corner;
+}`;
+
+export const BACKDROP_FRAGMENT_SHADER = `
+precision mediump float;
+uniform sampler2D image;
+varying vec2 uv;
+
+void main() {
+  gl_FragColor = texture2D(image, uv);
+}`;
+
 /** Sizes `canvas` for `size` in CSS px and returns the device pixel ratio used. */
 function sizeCanvas(canvas, { width, height }) {
   const dpr = Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
@@ -54,12 +77,12 @@ function sizeCanvas(canvas, { width, height }) {
   return dpr;
 }
 
-function createProgram(gl) {
+function createProgram(gl, vertexSource = VERTEX_SHADER, fragmentSource = FRAGMENT_SHADER) {
   const program = gl.createProgram();
   const shaders = [];
   for (const [type, source] of [
-    [gl.VERTEX_SHADER, VERTEX_SHADER],
-    [gl.FRAGMENT_SHADER, FRAGMENT_SHADER]
+    [gl.VERTEX_SHADER, vertexSource],
+    [gl.FRAGMENT_SHADER, fragmentSource]
   ]) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
@@ -78,7 +101,7 @@ function createProgram(gl) {
 function packColors(particles) {
   const colors = new Uint8Array(particles.length * 3);
   particles.forEach(({ color }, i) => {
-    colors[i * 3] = color >> 16;
+    colors[i * 3] = (color >> 16) & 255; // drops poster.js TOP_LAYER
     colors[i * 3 + 1] = (color >> 8) & 255;
     colors[i * 3 + 2] = color & 255;
   });
@@ -98,6 +121,8 @@ function createWebGLRenderer(canvas) {
   syncTierFromRenderer(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || '' : '');
 
   let resources;
+  let backdropResources = null; // created on the first backdrop draw
+  let backdropFailed = false;
   let positions = new Float32Array(0);
   let colorsUploadedFor = null; // colors only change when the engine swaps the particle array
   let dpr = 1;
@@ -115,6 +140,7 @@ function createWebGLRenderer(canvas) {
       colorBuffer: gl.createBuffer()
     };
     colorsUploadedFor = null;
+    backdropResources = null;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -128,6 +154,7 @@ function createWebGLRenderer(canvas) {
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
     resources = null;
+    backdropResources = null;
     colorsUploadedFor = null;
   });
   canvas.addEventListener('webglcontextrestored', () => {
@@ -161,6 +188,44 @@ function createWebGLRenderer(canvas) {
     gl.vertexAttribPointer(resources.color, 3, gl.UNSIGNED_BYTE, true, 0, 0);
   }
 
+  function drawBackdrop({ canvas: image, version }) {
+    if (!backdropResources) {
+      const program = createProgram(gl, BACKDROP_VERTEX_SHADER, BACKDROP_FRAGMENT_SHADER);
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      for (const [name, value] of [
+        [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+        [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+        [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]
+      ]) {
+        gl.texParameteri(gl.TEXTURE_2D, name, value);
+      }
+      backdropResources = { program, buffer, texture, corner: gl.getAttribLocation(program, 'corner'), version: -1 };
+    }
+    const r = backdropResources;
+    gl.useProgram(r.program);
+    gl.bindTexture(gl.TEXTURE_2D, r.texture);
+    if (r.version !== version && image.width > 0 && image.height > 0) {
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      r.version = version;
+    }
+    if (r.version !== version) return; // nothing (current) uploaded: draw no stale or empty texture
+    // The particle attributes stay enabled between frames; only the quad's own is needed here.
+    gl.disableVertexAttribArray(resources.position);
+    gl.disableVertexAttribArray(resources.color);
+    gl.bindBuffer(gl.ARRAY_BUFFER, r.buffer);
+    gl.enableVertexAttribArray(r.corner);
+    gl.vertexAttribPointer(r.corner, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disableVertexAttribArray(r.corner);
+  }
+
   return {
     type: 'webgl',
 
@@ -168,13 +233,22 @@ function createWebGLRenderer(canvas) {
       dpr = sizeCanvas(canvas, size);
     },
 
-    draw(particles, radius, background) {
+    draw(particles, radius, background, backdrop = null) {
       if (!resources || gl.isContextLost() || canvas.width === 0 || canvas.height === 0) return false;
 
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(background[0] / 255, background[1] / 255, background[2] / 255, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      if (particles.length === 0) return false;
+      if (backdrop && !backdropFailed) {
+        try {
+          drawBackdrop(backdrop);
+        } catch (error) {
+          // The backdrop is decoration: without it the poster still runs.
+          backdropFailed = true;
+          console.warn('Backdrop unavailable:', error);
+        }
+      }
+      if (particles.length === 0) return Boolean(backdrop);
 
       const radiusPx = radius * dpr;
       gl.useProgram(resources.program);
@@ -200,7 +274,7 @@ function createCanvas2DRenderer(canvas) {
   const toCss = (color) => {
     let css = cssColors.get(color);
     if (!css) {
-      css = `#${color.toString(16).padStart(6, '0')}`;
+      css = `#${(color & 0xffffff).toString(16).padStart(6, '0')}`;
       cssColors.set(color, css);
     }
     return css;
@@ -215,10 +289,11 @@ function createCanvas2DRenderer(canvas) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     },
 
-    draw(particles, radius, background) {
+    draw(particles, radius, background, backdrop = null) {
       if (size.width === 0 || size.height === 0) return false;
       ctx.fillStyle = `rgb(${background.map(Math.round).join(',')})`;
       ctx.fillRect(0, 0, size.width, size.height);
+      if (backdrop && backdrop.canvas.width > 0 && backdrop.canvas.height > 0) ctx.drawImage(backdrop.canvas, 0, 0, size.width, size.height);
 
       if (particles !== sortedFor) {
         byColor = particles.slice().sort((a, b) => (a.color & COLOR_BUCKET) - (b.color & COLOR_BUCKET));

@@ -21,9 +21,9 @@ const SOURCE_WORDS = SOURCE_TEXT.replace(/[.*`#]/g, ' ').split(/\s+/).filter(Boo
 export const MIN_EXCERPT_WORDS = 15;
 export const MAX_EXCERPT_WORDS = 30;
 
-/** A random run of consecutive words from the source text. */
-export function pickExcerpt() {
-  const length = randomInt(MIN_EXCERPT_WORDS, MAX_EXCERPT_WORDS);
+/** A random run of `min`..`max` consecutive words from the source text. */
+export function pickExcerpt(min = MIN_EXCERPT_WORDS, max = MAX_EXCERPT_WORDS) {
+  const length = randomInt(min, max);
   const start = randomInt(0, Math.max(0, SOURCE_WORDS.length - length));
   return SOURCE_WORDS.slice(start, start + length);
 }

@@ -1,7 +1,8 @@
+import { createHangulBackdrop } from './backdrop.js';
 import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
 import { startTouchInput } from './touch.js';
-import { hideSplash, showCameraError, showCaption, showStartupError } from './ui.js';
+import { hideSplash, posterInsets, showCameraError, showCaption, showStartupError } from './ui.js';
 import { viewportSize } from './util.js';
 import { createVictoryDetector } from './victory.js';
 
@@ -261,7 +262,7 @@ async function boot(replay, telemetry) {
         telemetry.onPosterChange(poster, engine?.getStats?.());
       }
     : showCaption;
-  engine = createPosterEngine(document.querySelector('.poster'), size, onPosterChange);
+  engine = createPosterEngine(document.querySelector('.poster'), size, onPosterChange, { getInsets: posterInsets });
   hideSplash();
   telemetry?.onFirstPoster(performance.now(), engine.getStats());
   replay?.attachEngine?.(engine);
@@ -298,6 +299,7 @@ async function boot(replay, telemetry) {
       touchMode = true;
       shell.classList.add('touch-mode');
       engine.clearHands();
+      engine.setBackdrop(createHangulBackdrop());
       startTouchInput(shell, (points) => {
         engine.setPointers(points);
         telemetry?.onPointers?.(points.length, engine.getStats());
