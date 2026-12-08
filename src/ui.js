@@ -74,6 +74,38 @@ export function showCaption({ text, palette, borderRadius }) {
   caption.hidden = false;
 }
 
+/**
+ * Screen bands (CSS px) the poster keeps clear of: the safe-area insets, plus the caption at
+ * the bottom when it is shown. Measured from the live CSS, so it follows the caption's styles.
+ */
+export function posterInsets() {
+  const probe = document.createElement('div');
+  probe.style.cssText =
+    'position:fixed;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)';
+  document.body.append(probe);
+  const style = getComputedStyle(probe);
+  const top = parseFloat(style.paddingTop) || 0;
+  const safeBottom = parseFloat(style.paddingBottom) || 0;
+  probe.remove();
+
+  if (caption.closest('.kiosk')) {
+    return { top, bottom: safeBottom };
+  }
+  // Measure one line of text even before the first caption is set (an empty <p> has no height).
+  const wasHidden = caption.hidden;
+  const { visibility } = caption.style;
+  const text = caption.textContent;
+  caption.style.visibility = 'hidden';
+  caption.hidden = false;
+  if (!text) caption.textContent = '\u00a0';
+  const rect = caption.getBoundingClientRect();
+  caption.textContent = text;
+  caption.hidden = wasHidden;
+  caption.style.visibility = visibility;
+  const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+  return { top, bottom: Math.max(safeBottom, viewportHeight - rect.top) };
+}
+
 export function hideSplash() {
   splash.hidden = true;
 }

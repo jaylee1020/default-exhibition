@@ -121,8 +121,9 @@ export function createStepClock() {
  * @param {HTMLCanvasElement} canvas
  * @param {{ width: number, height: number }} size initial viewport size in CSS px
  * @param {(poster: { text: string, palette: object, borderRadius: number }) => void} onPosterChange
+ * @param {{ getInsets?: () => { top: number, bottom: number } }} options bands (CSS px) posters keep clear of
  */
-export function createPosterEngine(canvas, size, onPosterChange) {
+export function createPosterEngine(canvas, size, onPosterChange, { getInsets = () => ({ top: 0, bottom: 0 }) } = {}) {
   const renderer = createRenderer(canvas);
   const background = createBackgroundFade();
   const clock = createStepClock();
@@ -132,11 +133,13 @@ export function createPosterEngine(canvas, size, onPosterChange) {
   let particles = [];
   let repellers = [];
   let usePointerRepel = false;
+  let backdrop = null;
   let timer = 0;
 
   function show(nextVariation, nextParticles) {
     variation = nextVariation;
     particles = nextParticles;
+    backdrop?.setPoster(particles, variation.palette);
     const { text, palette, borderRadius } = variation;
     onPosterChange({ text, palette, borderRadius });
   }
@@ -158,16 +161,17 @@ export function createPosterEngine(canvas, size, onPosterChange) {
     const next = makePosterVariation();
     const center = { x: viewport.width / 2, y: viewport.height / 2 };
     background.fadeTo(hexToRgb(next.palette.canvas));
-    show(next, morphParticles(particles, renderPosterParticles(viewport, next), center));
+    show(next, morphParticles(particles, renderPosterParticles(viewport, next, getInsets()), center));
   }
 
   /** Resizes the canvas and starts over with a fresh poster. */
   function resize(nextSize) {
     viewport = nextSize;
     renderer.resize(viewport);
+    backdrop?.resize(viewport, getInsets());
     const next = makePosterVariation();
     background.jumpTo(hexToRgb(next.palette.canvas));
-    show(next, renderPosterParticles(viewport, next));
+    show(next, renderPosterParticles(viewport, next, getInsets()));
     // Resizing clears the canvas backing store, so draw on the very next frame.
     clock.forceNext();
     restartTimer();
@@ -197,6 +201,15 @@ export function createPosterEngine(canvas, size, onPosterChange) {
     setPointers(points) {
       usePointerRepel = true;
       repellers = points.length > 0 ? points.map(({ x, y }) => ({ x, y })) : [];
+      backdrop?.setPointers(repellers);
+    },
+
+    /** Paints `next` ({ canvas, version, resize, setPoster, setPointers, tick }) under the poster. */
+    setBackdrop(next) {
+      backdrop = next;
+      backdrop.resize(viewport, getInsets());
+      backdrop.setPoster(particles, variation.palette);
+      clock.forceNext();
     },
 
     clearHands() {
@@ -210,7 +223,8 @@ export function createPosterEngine(canvas, size, onPosterChange) {
     update(timestamp) {
       if (!clock.shouldStep(timestamp)) return false; // canvas keeps the last frame
       stepParticles(particles, timestamp / 1000, repellers, usePointerRepel ? pointerRepelConfig(tier) : tier);
-      return renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha));
+      backdrop?.tick(timestamp, particles);
+      return renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha), backdrop);
     },
 
     /** Snapshot of engine state for `?debug=1` telemetry (never called in default production mode). */
