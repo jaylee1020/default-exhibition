@@ -4,10 +4,47 @@
 // The field is drawn into a transparent 2D canvas a few times a second; the renderer paints it
 // under the particles (`draw(..., backdrop)`), re-uploading only when `version` changes.
 
-const RAMP = ['·', 'ㆍ', 'ㅡ', 'ㄱ', 'ㄴ', 'ㅅ', 'ㅇ', 'ㅁ', '이', '가', '한', '글', '빛', '뷁'];
-const FONT = '600 {size}px system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif';
-const CELL_WIDTH = 15; // CSS px; Hangul is square, so cells are close to square too
-const CELL_HEIGHT = 17;
+// Four alternates per tone keep flat areas from spelling out long repeated syllables.
+const TONES = [
+  '·ㆍ:⁝', 'ㅡㅣㄴㄱ', 'ㅅㅈㅊㅋ', 'ㅁㅇㅂㅎ', '이너우아', '손눈숨빛', '결틈면선', '흔꿈몸춤',
+  '빛결움숨', '눈손몸선', 'ㅎㅁㅂㅇ', 'ㅣㄱㅡㄴ'
+];
+const INVERSE = 8;
+const CELL = 10; // CSS px
+const TILE = CELL * 2; // rasterize once at Retina resolution
+const DITHER = [-0.75, 0.25, 0.75, -0.25];
+
+function createTiles(ink, accent) {
+  const sheet = document.createElement('canvas');
+  sheet.width = TILE * 4;
+  sheet.height = TILE * TONES.length;
+  const ctx = sheet.getContext('2d');
+  ctx.font = '600 18px system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  TONES.forEach((glyphs, tone) => {
+    const y = tone * TILE;
+    ctx.fillStyle = tone < 5 ? ink : accent;
+    for (let v = 0; v < 4; v++) {
+      const x = v * TILE;
+      if (tone >= INVERSE) {
+        ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
+        ctx.globalCompositeOperation = 'destination-out';
+      }
+      ctx.fillText(glyphs[v], x + TILE / 2, y + TILE / 2);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  });
+  // Lift darker poster inks toward white without filling in the cutouts.
+  const lift = ctx.createLinearGradient(0, 5 * TILE, 0, sheet.height);
+  lift.addColorStop(0, 'rgba(255,255,255,0.12)');
+  lift.addColorStop(1, 'rgba(255,255,255,0.52)');
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = lift;
+  ctx.fillRect(0, 5 * TILE, sheet.width, sheet.height - 5 * TILE);
+  return sheet;
+}
+
 const FRAME_INTERVAL = 66; // ms between redraws (~15 fps keeps the upload cost low)
 const MAX_DEVICE_PIXEL_RATIO = 2;
 const RIPPLE_SPEED = 260; // px/s
@@ -58,10 +95,9 @@ export function createHangulBackdrop(video = null) {
   let size = { width: 0, height: 0 };
   let cols = 0;
   let rows = 0;
-  let firstRow = 0;
+  let tiles;
+  let luma;
   let blocked = new Uint8Array(0);
-  let ink = '#ffffff';
-  let accent = '#ffffff';
   let ripples = [];
   let pointers = [];
   let lastRippleAt = new Map(); // pointer index → where it last sent a ripple
@@ -72,17 +108,17 @@ export function createHangulBackdrop(video = null) {
     canvas,
     version: 0,
 
-    /** `insets` ({ top, bottom } CSS px) are bands, such as the caption's, left empty. */
-    resize(nextSize, insets = { top: 0, bottom: 0 }) {
+    // Only poster layout reserves space for the caption. The pattern is full bleed.
+    resize(nextSize) {
       size = nextSize;
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
       canvas.width = Math.round(size.width * dpr);
       canvas.height = Math.round(size.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      cols = Math.ceil(size.width / CELL_WIDTH);
-      firstRow = Math.ceil(insets.top / CELL_HEIGHT);
-      rows = Math.floor((size.height - insets.bottom) / CELL_HEIGHT);
+      cols = Math.ceil(size.width / CELL);
+      rows = Math.ceil(size.height / CELL);
       if (sampler) {
+        luma = new Float32Array(cols * rows);
         sampler.canvas.width = cols;
         sampler.canvas.height = Math.max(0, rows);
       }
@@ -93,8 +129,9 @@ export function createHangulBackdrop(video = null) {
 
     /** Takes the poster's colors. */
     setPoster(particles, palette) {
-      ink = palette.text === '#000000' ? '#ffffff' : palette.text;
-      accent = palette.boxes.find((color) => color !== ink) ?? ink;
+      const ink = palette.text === '#000000' ? '#ffffff' : palette.text;
+      const accent = palette.boxes.find((color) => color !== ink) ?? ink;
+      tiles = createTiles(ink, accent);
       lastDraw = -Infinity;
     },
 
@@ -122,8 +159,8 @@ export function createHangulBackdrop(video = null) {
       lastDraw = timestamp;
       blocked.fill(0);
       for (let i = 0; i < particles.length; i++) {
-        const c = Math.floor(particles[i].x / CELL_WIDTH);
-        const r = Math.floor(particles[i].y / CELL_HEIGHT);
+        const c = Math.floor(particles[i].x / CELL);
+        const r = Math.floor(particles[i].y / CELL);
         if (c >= 0 && c < cols && r >= 0 && r < rows) blocked[r * cols + c] = 1;
       }
       ripples = ripples.filter((ripple) => clock - ripple.time < 3);
@@ -136,9 +173,13 @@ export function createHangulBackdrop(video = null) {
           drawCamera(ctx, video, size.width, size.height);
           // Read one pixel per glyph, independent of the display's device pixel ratio.
           if (sampler) {
-            sampler.setTransform(1 / CELL_WIDTH, 0, 0, 1 / CELL_HEIGHT, 0, 0);
+            sampler.setTransform(1 / CELL, 0, 0, 1 / CELL, 0, 0);
             drawCamera(sampler, video, size.width, size.height);
             pixels = sampler.getImageData(0, 0, cols, rows).data;
+            for (let j = 0; j < luma.length; j++) {
+              const i = j * 4;
+              luma[j] = (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255;
+            }
           }
         } catch (error) {
           // A stream can disconnect between the readiness check and drawImage.
@@ -147,23 +188,27 @@ export function createHangulBackdrop(video = null) {
           ctx.globalAlpha = 1;
         }
       }
-      ctx.font = FONT.replace('{size}', String(CELL_WIDTH - 3));
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      for (let r = firstRow; r < rows; r++) {
-        const y = (r + 0.5) * CELL_HEIGHT;
+      for (let r = 0; r < rows; r++) {
+        const y = r * CELL;
         for (let c = 0; c < cols; c++) {
-          if (blocked[r * cols + c]) continue;
-          const x = (c + 0.5) * CELL_WIDTH;
-          const i = (r * cols + c) * 4;
-          const value = pixels
-            ? (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255
-            : fieldAt(x, y, clock, ripples, pointers);
-          if (value < 0.04) continue;
-          const index = Math.min(RAMP.length - 1, Math.floor(value * RAMP.length));
-          ctx.globalAlpha = 0.16 + value * 0.6;
-          ctx.fillStyle = value > 0.62 ? accent : ink;
-          ctx.fillText(RAMP[index], x, y);
+          const cell = r * cols + c;
+          if (blocked[cell]) continue;
+          const x = c * CELL;
+          let value;
+          if (pixels) {
+            // Bring out silhouettes even when the room is too dark for solid tiles.
+            const here = luma[cell];
+            const edge = Math.max(c ? Math.abs(here - luma[cell - 1]) : 0, r ? Math.abs(here - luma[cell - cols]) : 0);
+            value = here + Math.min(0.48, edge * 1.6);
+          } else {
+            value = fieldAt(x + CELL / 2, y + CELL / 2, clock, ripples, pointers);
+          }
+          // Spatial dithering softens tone boundaries without random flicker between frames.
+          const offset = DITHER[(r & 1) * 2 + (c & 1)];
+          const tone = Math.max(0, Math.min(TONES.length - 1, Math.floor(value * TONES.length + offset)));
+          const variant = (Math.imul(c * 73 + r * 151, 0x45d9f3b) >>> 16) & 3;
+          ctx.globalAlpha = tone >= INVERSE ? 0.18 + (tone - INVERSE) * 0.045 : 0.21 + value * 0.35;
+          ctx.drawImage(tiles, variant * TILE, tone * TILE, TILE, TILE, x, y, CELL, CELL);
         }
       }
       ctx.globalAlpha = 1;

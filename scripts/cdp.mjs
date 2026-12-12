@@ -327,18 +327,23 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
 
     // Only count a composite if the same source canvas contains video and Hangul.
     const cameraLayers = new WeakSet();
+    const glyphSheets = new WeakSet();
     const glyphLayers = new WeakSet();
     const ctx2d = CanvasRenderingContext2D.prototype;
     const drawImage = ctx2d.drawImage;
     ctx2d.drawImage = function (source, ...args) {
       const result = drawImage.call(this, source, ...args);
       if (source instanceof HTMLVideoElement) cameraLayers.add(this.canvas);
-      if (this.canvas.classList.contains('poster') && glyphLayers.has(source)) probe.cameraComposites++;
+      if (cameraLayers.has(this.canvas) && glyphSheets.has(source)) {
+        // Require tiles in the caption band, all the way to the bottom of the viewport.
+        if (args[5] + args[7] >= innerHeight) glyphLayers.add(this.canvas);
+      }
+      if (glyphLayers.has(source) && this.canvas.classList.contains('poster')) probe.cameraComposites++;
       return result;
     };
     const fillText = ctx2d.fillText;
     ctx2d.fillText = function (text, ...args) {
-      if (cameraLayers.has(this.canvas) && /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(text)) glyphLayers.add(this.canvas);
+      if (text.length === 1 && /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(text)) glyphSheets.add(this.canvas);
       return fillText.call(this, text, ...args);
     };
 

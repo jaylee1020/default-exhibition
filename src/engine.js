@@ -168,7 +168,7 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
   function resize(nextSize) {
     viewport = nextSize;
     renderer.resize(viewport);
-    backdrop?.resize(viewport, getInsets());
+    backdrop?.resize(viewport);
     const next = makePosterVariation();
     background.jumpTo(hexToRgb(next.palette.canvas));
     show(next, renderPosterParticles(viewport, next, getInsets()));
@@ -207,7 +207,7 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
     /** Paints `next` ({ canvas, version, resize, setPoster, setPointers, tick }) under the poster. */
     setBackdrop(next) {
       backdrop = next;
-      backdrop.resize(viewport, getInsets());
+      backdrop.resize(viewport);
       backdrop.setPoster(particles, variation.palette);
       clock.forceNext();
     },
