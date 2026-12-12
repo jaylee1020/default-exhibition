@@ -1,7 +1,7 @@
 import { backdropKeywords } from './content.js';
 
 // Camera mode uses mirrored video luminance to shade each Hangul glyph. Touch mode uses
-// a slow interference pattern with ripples. Skip glyphs under the moving poster particles.
+// a slow interference pattern with ripples. Fade glyphs under the moving poster particles.
 //
 // The field is drawn into a transparent 2D canvas a few times a second; the renderer paints it
 // under the particles (`draw(..., backdrop)`), re-uploading only when `version` changes.
@@ -29,8 +29,8 @@ for (const word of words) {
 
 const TONE_COUNT = 12;
 const INVERSE = 8;
-const CELL = 10; // CSS px
-const TILE = CELL * 2; // rasterize once at Retina resolution
+const CELL = 8; // CSS px
+const TILE = 20; // rasterize once at Retina resolution
 const DITHER = [-0.75, 0.25, 0.75, -0.25];
 
 function createTiles(ink, accent) {
@@ -92,6 +92,53 @@ export function fieldAt(x, y, time, ripples = [], pointers = []) {
   return Math.min(1, Math.max(0, value));
 }
 
+// The particle mask is sampled twice as finely as the type. Distribute each point
+// between adjacent samples, then let canvas interpolate the alpha at display resolution.
+const MASK_STEP = CELL / 2;
+export function particleMask(particles, width, height, density, rgba) {
+  density.fill(0);
+  for (const point of particles) {
+    const x = point.x / MASK_STEP - 0.5;
+    const y = point.y / MASK_STEP - 0.5;
+    const c = Math.floor(x);
+    const r = Math.floor(y);
+    if (c < -1 || r < -1 || c >= width || r >= height) continue;
+    const dx = x - c;
+    const dy = y - r;
+    const i = r * width + c;
+    if (r >= 0) {
+      if (c >= 0) density[i] += (1 - dx) * (1 - dy);
+      if (c + 1 < width) density[i + 1] += dx * (1 - dy);
+    }
+    if (r + 1 < height) {
+      if (c >= 0) density[i + width] += (1 - dx) * dy;
+      if (c + 1 < width) density[i + width + 1] += dx * dy;
+    }
+  }
+  for (let i = 0; i < density.length; i++) {
+    rgba[4 * i + 3] = Math.min(255, density[i] * 190);
+  }
+}
+
+// Stamp only the neighborhood of each fingertip. A stationary finger maintains
+// the highlight, while a moving one leaves a fading trail of inverse type.
+export function updateTrail(trail, cols, rows, points, elapsed) {
+  const decay = Math.exp(-elapsed / 300);
+  for (let i = 0; i < trail.length; i++) trail[i] *= decay;
+  const radius = 9; // cells
+  for (const point of points) {
+    const x = point.x / CELL - 0.5;
+    const y = point.y / CELL - 0.5;
+    for (let r = Math.max(0, Math.ceil(y - radius)); r <= Math.min(rows - 1, y + radius); r++) {
+      for (let c = Math.max(0, Math.ceil(x - radius)); c <= Math.min(cols - 1, x + radius); c++) {
+        const strength = 1 - ((x - c) ** 2 + (y - r) ** 2) / radius ** 2;
+        const i = r * cols + c;
+        if (strength > 0) trail[i] = Math.max(trail[i], strength * strength);
+      }
+    }
+  }
+}
+
 // Match landmarksToScreen: center-crop to cover, then mirror horizontally.
 function drawCamera(ctx, video, width, height) {
   const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
@@ -116,7 +163,10 @@ export function createHangulBackdrop(video = null) {
   let rows = 0;
   let tiles;
   let luma;
-  let blocked = new Uint8Array(0);
+  const mask = document.createElement('canvas').getContext('2d');
+  let coverage;
+  let density;
+  let trail;
   let ripples = [];
   let pointers = [];
   let lastRippleAt = new Map(); // pointer index → where it last sent a ripple
@@ -141,7 +191,11 @@ export function createHangulBackdrop(video = null) {
         sampler.canvas.width = cols;
         sampler.canvas.height = Math.max(0, rows);
       }
-      blocked = new Uint8Array(cols * Math.max(0, rows));
+      mask.canvas.width = cols * 2;
+      mask.canvas.height = rows * 2;
+      coverage = cols && rows ? mask.createImageData(cols * 2, rows * 2) : null;
+      density = new Float32Array(cols * rows * 4);
+      trail = new Float32Array(cols * rows);
       lastDraw = -Infinity;
       backdrop.version++; // resizing cleared the canvas; renderers must not keep the old image
     },
@@ -154,9 +208,10 @@ export function createHangulBackdrop(video = null) {
       lastDraw = -Infinity;
     },
 
-    /** @param {{ x: number, y: number }[]} points active touches in CSS px */
+    /** @param {{ x: number, y: number }[]} points active touches or index fingertips in CSS px */
     setPointers(points) {
       pointers = points;
+      if (video) return;
       const next = new Map();
       points.forEach((point, i) => {
         const last = lastRippleAt.get(i);
@@ -175,36 +230,24 @@ export function createHangulBackdrop(video = null) {
     tick(timestamp, particles = []) {
       clock = timestamp / 1000;
       if (timestamp - lastDraw < FRAME_INTERVAL || cols === 0 || rows <= 0) return;
+      updateTrail(trail, cols, rows, pointers, timestamp - lastDraw);
       lastDraw = timestamp;
-      blocked.fill(0);
-      for (let i = 0; i < particles.length; i++) {
-        const c = Math.floor(particles[i].x / CELL);
-        const r = Math.floor(particles[i].y / CELL);
-        if (c >= 0 && c < cols && r >= 0 && r < rows) blocked[r * cols + c] = 1;
-      }
       ripples = ripples.filter((ripple) => clock - ripple.time < 3);
 
       ctx.clearRect(0, 0, size.width, size.height);
       let pixels;
-      if (video && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+      const ready = video && video.readyState >= 2 && video.videoWidth && video.videoHeight;
+      if (ready && sampler) {
         try {
-          ctx.globalAlpha = 0.24;
-          drawCamera(ctx, video, size.width, size.height);
-          // Read one pixel per glyph, independent of the display's device pixel ratio.
-          if (sampler) {
-            sampler.setTransform(1 / CELL, 0, 0, 1 / CELL, 0, 0);
-            drawCamera(sampler, video, size.width, size.height);
-            pixels = sampler.getImageData(0, 0, cols, rows).data;
-            for (let j = 0; j < luma.length; j++) {
-              const i = j * 4;
-              luma[j] = (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255;
-            }
+          sampler.setTransform(1 / CELL, 0, 0, 1 / CELL, 0, 0);
+          drawCamera(sampler, video, size.width, size.height);
+          pixels = sampler.getImageData(0, 0, cols, rows).data;
+          for (let j = 0; j < luma.length; j++) {
+            const i = j * 4;
+            luma[j] = (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255;
           }
         } catch (error) {
-          // A stream can disconnect between the readiness check and drawImage.
           if (error.name !== 'InvalidStateError') throw error;
-        } finally {
-          ctx.globalAlpha = 1;
         }
       }
       for (let r = 0; r < rows; r++) {
@@ -212,7 +255,6 @@ export function createHangulBackdrop(video = null) {
         const rowStart = starts[(r * 17) % starts.length];
         for (let c = 0; c < cols; c++) {
           const cell = r * cols + c;
-          if (blocked[cell]) continue;
           const x = c * CELL;
           let value;
           if (pixels) {
@@ -223,16 +265,39 @@ export function createHangulBackdrop(video = null) {
           } else {
             value = fieldAt(x + CELL / 2, y + CELL / 2, clock, ripples, pointers);
           }
+          const glow = trail[cell];
+          value += (1 - value) * glow;
           // Spatial dithering softens tone boundaries without random flicker between frames.
           const offset = DITHER[(r & 1) * 2 + (c & 1)];
           const tone = Math.max(0, Math.min(TONE_COUNT - 1, Math.floor(value * TONE_COUNT + offset)));
           const glyph = columns[(rowStart + c) % columns.length];
-          ctx.globalAlpha = tone >= INVERSE ? 0.18 + (tone - INVERSE) * 0.045 : 0.21 + value * 0.35;
+          const baseAlpha = tone >= INVERSE ? 0.18 + (tone - INVERSE) * 0.045 : 0.21 + value * 0.35;
+          ctx.globalAlpha = baseAlpha + glow * 0.45;
           const tileRow = tone < 5 ? 0 : tone < INVERSE ? 1 : 2 + tone - INVERSE;
           ctx.drawImage(tiles, glyph * TILE, tileRow * TILE, TILE, TILE, x, y, CELL, CELL);
         }
       }
       ctx.globalAlpha = 1;
+      if (particles.length) {
+        particleMask(particles, coverage.width, coverage.height, density, coverage.data);
+        mask.putImageData(coverage, 0, 0);
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.drawImage(mask.canvas, 0, 0, cols * CELL, rows * CELL);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+      // Composite the feed last so the particle mask only affects the type.
+      if (ready) {
+        ctx.save();
+        try {
+          ctx.globalCompositeOperation = 'destination-over';
+          ctx.globalAlpha = 0.24;
+          drawCamera(ctx, video, size.width, size.height);
+        } catch (error) {
+          if (error.name !== 'InvalidStateError') throw error;
+        } finally {
+          ctx.restore();
+        }
+      }
       backdrop.version++;
     }
   };

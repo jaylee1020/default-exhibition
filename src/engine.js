@@ -195,6 +195,8 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
     setHands(hands, videoWidth, videoHeight) {
       usePointerRepel = false;
       repellers = hands.length > 0 ? landmarksToScreen(hands, viewport, videoWidth, videoHeight) : [];
+      // MediaPipe landmark 8 is the index fingertip. Keep all 21 for particle physics.
+      backdrop?.setPointers(repellers.filter((_, i) => i % 21 === 8));
     },
 
     /** @param {{ x: number, y: number }[]} points active touch/pointer positions in CSS px */
@@ -214,6 +216,7 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
 
     clearHands() {
       repellers = [];
+      backdrop?.setPointers([]);
     },
 
     /**

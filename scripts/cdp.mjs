@@ -334,11 +334,11 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
     ctx2d.drawImage = function (source, ...args) {
       const result = drawImage.call(this, source, ...args);
       if (source instanceof HTMLVideoElement) cameraLayers.add(this.canvas);
-      if (cameraLayers.has(this.canvas) && glyphSheets.has(source)) {
+      if (glyphSheets.has(source)) {
         // Require tiles in the caption band, all the way to the bottom of the viewport.
         if (args[5] + args[7] >= innerHeight) glyphLayers.add(this.canvas);
       }
-      if (glyphLayers.has(source) && this.canvas.classList.contains('poster')) probe.cameraComposites++;
+      if (glyphLayers.has(source) && cameraLayers.has(source) && this.canvas.classList.contains('poster')) probe.cameraComposites++;
       return result;
     };
     const fillText = ctx2d.fillText;
@@ -352,7 +352,7 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
       const texImage2D = proto.texImage2D;
       proto.texImage2D = function (...args) {
         const result = texImage2D.apply(this, args);
-        if (this.canvas?.classList?.contains('poster') && glyphLayers.has(args.at(-1))) probe.cameraComposites++;
+        if (this.canvas?.classList?.contains('poster') && glyphLayers.has(args.at(-1)) && cameraLayers.has(args.at(-1))) probe.cameraComposites++;
         return result;
       };
       const drawArrays = proto.drawArrays;

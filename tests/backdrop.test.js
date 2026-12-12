@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { backdropKeywords } from '../src/content.js';
-import { buildWordCycle, fieldAt } from '../src/backdrop.js';
+import { buildWordCycle, fieldAt, particleMask, updateTrail } from '../src/backdrop.js';
 
 test('the field stays within 0..1 everywhere', () => {
   const ripples = [{ x: 100, y: 100, time: 0 }];
@@ -34,4 +34,31 @@ test('the background repeats intact preface keywords according to their counts',
     assert.equal(cycle.filter((item) => item === word).length, count);
   }
   assert.equal(cycle.length, backdropKeywords.reduce((sum, item) => sum + item.count, 0));
+});
+
+test('particle coverage changes continuously and never wraps across screen edges', () => {
+  const density = new Float32Array(4);
+  const rgba = new Uint8ClampedArray(16);
+  const alpha = (points) => {
+    particleMask(points, 2, 2, density, rgba);
+    return [...rgba.filter((_, i) => i % 4 === 3)];
+  };
+  assert.deepEqual(alpha([{ x: 4, y: 4 }]), [48, 48, 48, 48]);
+  assert.deepEqual(alpha([{ x: 3, y: 2 }]), [142, 48, 0, 0]);
+  assert.deepEqual(alpha([{ x: 8, y: 2 }]), [0, 95, 0, 0]);
+  assert.deepEqual(alpha([{ x: 2, y: 2 }, { x: 2, y: 2 }]), [255, 0, 0, 0]);
+  assert.deepEqual(alpha([]), [0, 0, 0, 0]);
+});
+
+test('fingertips leave independent local highlights that fade with elapsed time', () => {
+  const trail = new Float32Array(40);
+  updateTrail(trail, 40, 1, [{ x: 4, y: 4 }, { x: 316, y: 4 }], 0);
+  assert.equal(trail[0], 1);
+  assert.equal(trail[20], 0);
+  assert.equal(trail[39], 1);
+  updateTrail(trail, 40, 1, [{ x: 4, y: 4 }], 300);
+  assert.equal(trail[0], 1);
+  assert.ok(Math.abs(trail[39] - Math.exp(-1)) < 1e-6);
+  updateTrail(trail, 40, 1, [], 1500);
+  assert.ok(trail.every((v) => v < 0.01));
 });
