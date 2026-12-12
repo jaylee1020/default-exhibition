@@ -247,6 +247,7 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
       frames: 0,
       draws: 0,
       glDraws: 0,
+      cameraComposites: 0,
       canvas2dClears: 0,
       contexts: [],
       fetches: [],
@@ -324,11 +325,34 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
       return ctx;
     };
 
+    // Only count a composite if the same source canvas contains video and Hangul.
+    const cameraLayers = new WeakSet();
+    const glyphLayers = new WeakSet();
+    const ctx2d = CanvasRenderingContext2D.prototype;
+    const drawImage = ctx2d.drawImage;
+    ctx2d.drawImage = function (source, ...args) {
+      const result = drawImage.call(this, source, ...args);
+      if (source instanceof HTMLVideoElement) cameraLayers.add(this.canvas);
+      if (this.canvas.classList.contains('poster') && glyphLayers.has(source)) probe.cameraComposites++;
+      return result;
+    };
+    const fillText = ctx2d.fillText;
+    ctx2d.fillText = function (text, ...args) {
+      if (cameraLayers.has(this.canvas) && /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(text)) glyphLayers.add(this.canvas);
+      return fillText.call(this, text, ...args);
+    };
+
     for (const proto of [WebGLRenderingContext.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!proto) continue;
+      const texImage2D = proto.texImage2D;
+      proto.texImage2D = function (...args) {
+        const result = texImage2D.apply(this, args);
+        if (this.canvas?.classList?.contains('poster') && glyphLayers.has(args.at(-1))) probe.cameraComposites++;
+        return result;
+      };
       const drawArrays = proto.drawArrays;
       proto.drawArrays = function (...a) {
-        if (this.canvas?.classList?.contains('poster')) probe.glDraws++;
+        if (this.canvas?.classList?.contains('poster') && a[0] === this.POINTS) probe.glDraws++;
         return drawArrays.apply(this, a);
       };
       const shaderSource = proto.shaderSource;

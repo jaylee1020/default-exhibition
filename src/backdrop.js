@@ -1,8 +1,5 @@
-// Hangul "ASCII art" field drawn behind the poster in the camera-free (touch) mode. A slow
-// interference pattern picks a character from a light-to-dense ramp in each grid cell; touches
-// brighten the field under the finger and send out ripples. Cells covered by the poster's
-// particles (where they are now, so pushing particles aside uncovers the field) stay empty, so
-// the field never competes with the text.
+// Camera mode uses mirrored video luminance to choose each Hangul glyph. Touch mode uses
+// a slow interference pattern with ripples. Skip glyphs under the moving poster particles.
 //
 // The field is drawn into a transparent 2D canvas a few times a second; the renderer paints it
 // under the particles (`draw(..., backdrop)`), re-uploading only when `version` changes.
@@ -39,7 +36,23 @@ export function fieldAt(x, y, time, ripples = [], pointers = []) {
   return Math.min(1, Math.max(0, value));
 }
 
-export function createHangulBackdrop() {
+// Match landmarksToScreen: center-crop to cover, then mirror horizontally.
+function drawCamera(ctx, video, width, height) {
+  const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
+  const w = video.videoWidth * scale;
+  const h = video.videoHeight * scale;
+  ctx.save();
+  try {
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, (width - w) / 2, (height - h) / 2, w, h);
+  } finally {
+    ctx.restore();
+  }
+}
+
+export function createHangulBackdrop(video = null) {
+  const sampler = video && document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   let size = { width: 0, height: 0 };
@@ -69,6 +82,10 @@ export function createHangulBackdrop() {
       cols = Math.ceil(size.width / CELL_WIDTH);
       firstRow = Math.ceil(insets.top / CELL_HEIGHT);
       rows = Math.floor((size.height - insets.bottom) / CELL_HEIGHT);
+      if (sampler) {
+        sampler.canvas.width = cols;
+        sampler.canvas.height = Math.max(0, rows);
+      }
       blocked = new Uint8Array(cols * Math.max(0, rows));
       lastDraw = -Infinity;
       backdrop.version++; // resizing cleared the canvas; renderers must not keep the old image
@@ -112,6 +129,24 @@ export function createHangulBackdrop() {
       ripples = ripples.filter((ripple) => clock - ripple.time < 3);
 
       ctx.clearRect(0, 0, size.width, size.height);
+      let pixels;
+      if (video && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+        try {
+          ctx.globalAlpha = 0.24;
+          drawCamera(ctx, video, size.width, size.height);
+          // Read one pixel per glyph, independent of the display's device pixel ratio.
+          if (sampler) {
+            sampler.setTransform(1 / CELL_WIDTH, 0, 0, 1 / CELL_HEIGHT, 0, 0);
+            drawCamera(sampler, video, size.width, size.height);
+            pixels = sampler.getImageData(0, 0, cols, rows).data;
+          }
+        } catch (error) {
+          // A stream can disconnect between the readiness check and drawImage.
+          if (error.name !== 'InvalidStateError') throw error;
+        } finally {
+          ctx.globalAlpha = 1;
+        }
+      }
       ctx.font = FONT.replace('{size}', String(CELL_WIDTH - 3));
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -120,7 +155,10 @@ export function createHangulBackdrop() {
         for (let c = 0; c < cols; c++) {
           if (blocked[r * cols + c]) continue;
           const x = (c + 0.5) * CELL_WIDTH;
-          const value = fieldAt(x, y, clock, ripples, pointers);
+          const i = (r * cols + c) * 4;
+          const value = pixels
+            ? (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255
+            : fieldAt(x, y, clock, ripples, pointers);
           if (value < 0.04) continue;
           const index = Math.min(RAMP.length - 1, Math.floor(value * RAMP.length));
           ctx.globalAlpha = 0.16 + value * 0.6;

@@ -74,8 +74,7 @@ async function requestStream() {
 }
 
 /**
- * Opens the front camera into `video` and returns the stream. The feed is only used for hand
- * tracking, whose palm detector works on a 192px input, so 720p is plenty.
+ * Opens the front camera into `video` and returns the stream. Hand tracking and the backdrop share this feed.
  */
 async function openCamera(video) {
   if (!navigator.mediaDevices?.getUserMedia) {

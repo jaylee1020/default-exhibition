@@ -288,7 +288,6 @@ async function boot(replay, telemetry) {
 
   try {
     await startCamera(video);
-    telemetry?.onCameraReady(performance.now());
   } catch (error) {
     cameraFailed = true;
     stopLoop();
@@ -307,7 +306,10 @@ async function boot(replay, telemetry) {
       runFrameLoop(engine, null, telemetry);
       telemetry?.onTouchMode?.(performance.now(), engine.getStats());
     });
+    return;
   }
+  telemetry?.onCameraReady(performance.now());
+  engine.setBackdrop(createHangulBackdrop(video));
 }
 
 // `?debug=1` shows console errors and a live status panel on screen.

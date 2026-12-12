@@ -55,7 +55,7 @@ async function runScenario(cdp, port, { name, forceCanvas2D }, checks) {
     } else {
       check('webgl-active', live.some((c) => /webgl/.test(c.type)) && !live.some((c) => c.type === '2d'), contexts);
       const perFrame = steady.frames ? steady.glDraws / steady.frames : 0;
-      check('one-draw-per-frame', perFrame > 0.3 && perFrame <= 1.05, { ...steady, perFrame: Number(perFrame.toFixed(2)) });
+      check('one-particle-draw-per-frame', perFrame > 0.3 && perFrame <= 1.05, { ...steady, perFrame: Number(perFrame.toFixed(2)) });
     }
 
     // Stress: rapid poster swaps (Space, Enter, ArrowRight), a burst of resizes, and (WebGL) a lost and restored context.
@@ -105,7 +105,10 @@ async function runScenario(cdp, port, { name, forceCanvas2D }, checks) {
       await sleep(250);
     }
     check('resized-canvas', canvas.cssW === '1280px' && canvas.cssH === '800px' && canvas.w === 2560 && canvas.h === 1600, canvas);
+    const beforeComposites = await evaluate('__probe.cameraComposites');
     const after = await measure(1500);
+    const composites = await evaluate('__probe.cameraComposites') - beforeComposites;
+    check('live-camera-and-hangul-after-stress', composites > 1, { composites });
     check('draws-after-stress', forceCanvas2D ? after.draws > 0 : after.glDraws > 0, after);
 
     let model = null;
