@@ -1,14 +1,33 @@
-// Camera mode uses mirrored video luminance to choose each Hangul glyph. Touch mode uses
+import { backdropKeywords } from './content.js';
+
+// Camera mode uses mirrored video luminance to shade each Hangul glyph. Touch mode uses
 // a slow interference pattern with ripples. Skip glyphs under the moving poster particles.
 //
 // The field is drawn into a transparent 2D canvas a few times a second; the renderer paints it
 // under the particles (`draw(..., backdrop)`), re-uploading only when `version` changes.
 
-// Four alternates per tone keep flat areas from spelling out long repeated syllables.
-const TONES = [
-  '·ㆍ:⁝', 'ㅡㅣㄴㄱ', 'ㅅㅈㅊㅋ', 'ㅁㅇㅂㅎ', '이너우아', '손눈숨빛', '결틈면선', '흔꿈몸춤',
-  '빛결움숨', '눈손몸선', 'ㅎㅁㅂㅇ', 'ㅣㄱㅡㄴ'
-];
+// Space each word's occurrences evenly through a cycle. A camera change affects
+// the tone only, so neighboring syllables stay in reading order.
+export function buildWordCycle(keywords) {
+  return keywords
+    .flatMap(({ word, count }, rank) =>
+      Array.from({ length: count }, (_, i) => ({ word, position: (i + rank / keywords.length) / count }))
+    )
+    .sort((a, b) => a.position - b.position)
+    .map(({ word }) => word);
+}
+
+const words = buildWordCycle(backdropKeywords);
+const glyphs = [...new Set(words.join(''))];
+const columns = words.flatMap((word) => [...word].map((letter) => glyphs.indexOf(letter)));
+const starts = [];
+let start = 0;
+for (const word of words) {
+  starts.push(start);
+  start += word.length;
+}
+
+const TONE_COUNT = 12;
 const INVERSE = 8;
 const CELL = 10; // CSS px
 const TILE = CELL * 2; // rasterize once at Retina resolution
@@ -16,32 +35,32 @@ const DITHER = [-0.75, 0.25, 0.75, -0.25];
 
 function createTiles(ink, accent) {
   const sheet = document.createElement('canvas');
-  sheet.width = TILE * 4;
-  sheet.height = TILE * TONES.length;
+  sheet.width = TILE * glyphs.length;
+  sheet.height = TILE * 6; // ink, accent, then four inverse shades
   const ctx = sheet.getContext('2d');
   ctx.font = '600 18px system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  TONES.forEach((glyphs, tone) => {
-    const y = tone * TILE;
-    ctx.fillStyle = tone < 5 ? ink : accent;
-    for (let v = 0; v < 4; v++) {
+  for (let row = 0; row < 6; row++) {
+    const y = row * TILE;
+    ctx.fillStyle = row === 0 ? ink : accent;
+    for (let v = 0; v < glyphs.length; v++) {
       const x = v * TILE;
-      if (tone >= INVERSE) {
+      if (row >= 2) {
         ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
         ctx.globalCompositeOperation = 'destination-out';
       }
       ctx.fillText(glyphs[v], x + TILE / 2, y + TILE / 2);
       ctx.globalCompositeOperation = 'source-over';
     }
-  });
+  }
   // Lift darker poster inks toward white without filling in the cutouts.
-  const lift = ctx.createLinearGradient(0, 5 * TILE, 0, sheet.height);
+  const lift = ctx.createLinearGradient(0, TILE, 0, sheet.height);
   lift.addColorStop(0, 'rgba(255,255,255,0.12)');
   lift.addColorStop(1, 'rgba(255,255,255,0.52)');
   ctx.globalCompositeOperation = 'source-atop';
   ctx.fillStyle = lift;
-  ctx.fillRect(0, 5 * TILE, sheet.width, sheet.height - 5 * TILE);
+  ctx.fillRect(0, TILE, sheet.width, sheet.height - TILE);
   return sheet;
 }
 
@@ -190,6 +209,7 @@ export function createHangulBackdrop(video = null) {
       }
       for (let r = 0; r < rows; r++) {
         const y = r * CELL;
+        const rowStart = starts[(r * 17) % starts.length];
         for (let c = 0; c < cols; c++) {
           const cell = r * cols + c;
           if (blocked[cell]) continue;
@@ -205,10 +225,11 @@ export function createHangulBackdrop(video = null) {
           }
           // Spatial dithering softens tone boundaries without random flicker between frames.
           const offset = DITHER[(r & 1) * 2 + (c & 1)];
-          const tone = Math.max(0, Math.min(TONES.length - 1, Math.floor(value * TONES.length + offset)));
-          const variant = (Math.imul(c * 73 + r * 151, 0x45d9f3b) >>> 16) & 3;
+          const tone = Math.max(0, Math.min(TONE_COUNT - 1, Math.floor(value * TONE_COUNT + offset)));
+          const glyph = columns[(rowStart + c) % columns.length];
           ctx.globalAlpha = tone >= INVERSE ? 0.18 + (tone - INVERSE) * 0.045 : 0.21 + value * 0.35;
-          ctx.drawImage(tiles, variant * TILE, tone * TILE, TILE, TILE, x, y, CELL, CELL);
+          const tileRow = tone < 5 ? 0 : tone < INVERSE ? 1 : 2 + tone - INVERSE;
+          ctx.drawImage(tiles, glyph * TILE, tileRow * TILE, TILE, TILE, x, y, CELL, CELL);
         }
       }
       ctx.globalAlpha = 1;

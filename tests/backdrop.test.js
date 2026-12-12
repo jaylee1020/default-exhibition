@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fieldAt } from '../src/backdrop.js';
+import { backdropKeywords } from '../src/content.js';
+import { buildWordCycle, fieldAt } from '../src/backdrop.js';
 
 test('the field stays within 0..1 everywhere', () => {
   const ripples = [{ x: 100, y: 100, time: 0 }];
@@ -21,4 +22,16 @@ test('a touch brightens the field under it, and its ripple travels outwards', ()
   const ripple = [{ x: 0, y: 300, time: 0 }];
   // After 1 s the ring is ~260 px out: stronger there than at its centre.
   assert.ok(at(260, 300, 1, ripple) - at(260, 300, 1) > at(0, 300, 1, ripple) - at(0, 300, 1));
+});
+
+test('the background repeats intact preface keywords according to their counts', () => {
+  const cycle = buildWordCycle(backdropKeywords);
+  assert.equal(cycle.filter((word) => word === '알고리즘').length, 4);
+  assert.equal(cycle.filter((word) => word === '디버깅').length, 3);
+  for (const { word, count } of backdropKeywords) {
+    assert.match(word, /^[가-힣]+$/);
+    assert.ok(count >= 2);
+    assert.equal(cycle.filter((item) => item === word).length, count);
+  }
+  assert.equal(cycle.length, backdropKeywords.reduce((sum, item) => sum + item.count, 0));
 });

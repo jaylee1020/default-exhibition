@@ -18,6 +18,19 @@ const SOURCE_TEXT = `
 
 const SOURCE_WORDS = SOURCE_TEXT.replace(/[.*`#]/g, ' ').split(/\s+/).filter(Boolean);
 
+// Editorial shortlist of themes in the preface. Count the noun even with a particle
+// attached (e.g. 알고리즘으로), without ranking common sentence endings as keywords.
+const THEMES = [
+  '삶', '최적화', '가이드', '책', '인생', '알고리즘', '데이터', '결정', '오류', '해결',
+  '문제', '인간', '논리', '효율', '일상', '방법', '협업', '과정', '방식', '가치',
+  '적용', '독자', '디버깅', '여러분', '실수', '코드', '정렬', '탐색', '감정', '시스템'
+];
+
+export const backdropKeywords = THEMES
+  .map((word) => ({ word, count: SOURCE_TEXT.split(word).length - 1 }))
+  .filter(({ count }) => count >= 2)
+  .sort((a, b) => b.count - a.count);
+
 export const MIN_EXCERPT_WORDS = 15;
 export const MAX_EXCERPT_WORDS = 30;
 
