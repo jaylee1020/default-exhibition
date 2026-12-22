@@ -4,32 +4,67 @@ import { isSoftwareGpu } from './device.js';
 const MODEL_URL = '/models/gesture_recognizer.task';
 const WASM_ROOT = '/vendor/mediapipe/wasm';
 
-function createRecognizer(Recognizer, fileset, delegate) {
-  return Recognizer.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: MODEL_URL, delegate },
-    runningMode: 'VIDEO',
-    numHands: 2
-  });
+/** The WebGL context on `canvas`, normally the one MediaPipe made. */
+const contextOf = (canvas) => canvas?.getContext('webgl2') ?? canvas?.getContext('webgl') ?? null;
+
+/**
+ * Browsers keep only ~16 WebGL contexts and drop another one (possibly the poster's) beyond that.
+ * MediaPipe leaves its context to the garbage collector, so give it back explicitly.
+ */
+const releaseContext = (canvas) => contextOf(canvas)?.getExtension('WEBGL_lose_context')?.loseContext();
+
+let offscreenWebGL = null; // whether OffscreenCanvas can do WebGL (Safari 16's can't)
+
+/** The kind of canvas MediaPipe would make itself, but one whose context we can reach. */
+function createCanvas() {
+  if (offscreenWebGL === null) {
+    const probe = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1);
+    offscreenWebGL = Boolean(contextOf(probe));
+    releaseContext(probe);
+  }
+  return offscreenWebGL ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
 }
 
-export async function createGestureRecognizer(deps = { FilesetResolver, GestureRecognizer }) {
+const defaultDeps = { FilesetResolver, GestureRecognizer, createCanvas };
+
+async function createRecognizer(deps, fileset, delegate) {
+  const canvas = deps.createCanvas?.();
+  try {
+    const recognizer = await deps.GestureRecognizer.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: MODEL_URL, delegate },
+      runningMode: 'VIDEO',
+      numHands: 2,
+      canvas
+    });
+    return { recognizer, canvas };
+  } catch (error) {
+    releaseContext(canvas);
+    throw error;
+  }
+}
+
+export async function createGestureRecognizer(deps = defaultDeps) {
   const fileset = await deps.FilesetResolver.forVisionTasks(WASM_ROOT);
-  let recognizer;
+  let created;
   try {
     // On software WebGL (SwiftShader, llvmpipe) the GPU delegate compiles its shaders on the CPU
     // for seconds before the first detection; the CPU (XNNPACK) delegate is faster there.
-    recognizer = await createRecognizer(deps.GestureRecognizer, fileset, isSoftwareGpu ? 'CPU' : 'GPU');
+    created = await createRecognizer(deps, fileset, isSoftwareGpu ? 'CPU' : 'GPU');
   } catch (error) {
     if (isSoftwareGpu) throw error;
     console.warn('GPU hand tracking failed, falling back to CPU:', error);
-    recognizer = await createRecognizer(deps.GestureRecognizer, fileset, 'CPU');
+    created = await createRecognizer(deps, fileset, 'CPU');
   }
 
+  const { recognizer, canvas } = created;
+  const gl = contextOf(canvas);
   let lastTimestamp = 0;
 
   return {
     /** Returns landmarks per hand and the top gesture name per hand ("None" if unknown). */
     detect(video, timestamp) {
+      // Without its context MediaPipe reports no error, only never finds a hand again.
+      if (gl?.isContextLost()) throw new Error('Hand tracking lost its WebGL context.');
       // MediaPipe rejects timestamps that don't strictly increase.
       lastTimestamp = Math.max(Math.floor(timestamp), lastTimestamp + 1);
       const result = recognizer.recognizeForVideo(video, lastTimestamp);
@@ -40,7 +75,11 @@ export async function createGestureRecognizer(deps = { FilesetResolver, GestureR
     },
 
     close() {
-      recognizer.close();
+      try {
+        recognizer.close();
+      } finally {
+        releaseContext(canvas);
+      }
     }
   };
 }

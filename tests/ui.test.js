@@ -39,6 +39,7 @@ const elements = {
   'camera-error': Object.assign(makeElement('section'), { hidden: true }),
   'error-title': makeElement('h1'),
   'error-message': makeElement('div'),
+  'error-status': Object.assign(makeElement('p'), { hidden: true }),
   'error-code': makeElement('p'),
   retry: makeElement('button'),
   'use-touch': Object.assign(makeElement('button'), { hidden: true })
@@ -134,15 +135,27 @@ test('showStartupError displays startup failure, hides splash, hides use-touch, 
   assert.equal(calls, 0);
 });
 
-test('hideError hides error screen and blurs focused use-touch button', () => {
-  elements['camera-error'].hidden = false;
-  elements['use-touch'].blurred = false;
-  globalThis.document.activeElement = elements['use-touch'];
+test('hideError hides error screen and blurs whichever button is focused', () => {
+  for (const id of ['use-touch', 'retry']) {
+    elements['camera-error'].hidden = false;
+    elements[id].blurred = false;
+    globalThis.document.activeElement = elements[id];
 
-  hideError();
-  assert.equal(elements['camera-error'].hidden, true);
-  assert.equal(elements['use-touch'].blurred, true);
-  assert.equal(globalThis.document.activeElement, null);
+    hideError();
+    assert.equal(elements['camera-error'].hidden, true);
+    assert.equal(elements[id].blurred, true);
+    assert.equal(globalThis.document.activeElement, null);
+  }
+});
+
+test('the reconnecting line shows only while the camera is being retried', () => {
+  showCameraError(new DOMException('busy', 'NotReadableError'), null, { retrying: true });
+  assert.equal(elements['error-status'].hidden, false);
+  showCameraError(new DOMException('blocked', 'NotAllowedError'), null, { retrying: false });
+  assert.equal(elements['error-status'].hidden, true);
+  showCameraError(new DOMException('busy', 'NotReadableError'), null, { retrying: true });
+  showStartupError(new TypeError('boom'));
+  assert.equal(elements['error-status'].hidden, true);
 });
 
 test('showCaption sets legible text color, rounded border radius, and unhides caption', () => {

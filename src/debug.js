@@ -302,7 +302,7 @@ window.__debugHook = {
     Object.assign(debugMetrics, buildMetrics());
   },
   onMediaPipeReady(now, state) {
-    timings.mediapipeReadyMs = round2(now);
+    timings.mediapipeReadyMs ??= round2(now); // later calls are recoveries, not start-up
     mediapipeStatus = state;
     hands.trackingActive = state === 'ready' || state === 'replay';
     Object.assign(debugMetrics, buildMetrics());

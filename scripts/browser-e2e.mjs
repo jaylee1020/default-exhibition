@@ -3,7 +3,8 @@
 // Verifies replay hand/gesture/cooldown/timeout/error/reconnect timelines, camera error UI,
 // hidden-tab guards, Canvas 2D fallback & WebGL link-failure recovery, WebGL invariants
 // (alpha:false, mediump, fractional `| 0` sampling, context loss/restore, rapid resizes),
-// 60Hz/120Hz step pacing, non-solid rendering, and pixel delta on repulsion & poster swaps.
+// unattended camera and hand-tracking recovery, 60Hz/120Hz step pacing, non-solid rendering,
+// and pixel delta on repulsion & poster swaps.
 //
 //   node scripts/browser-e2e.mjs [--only <suite>] [--gpu swiftshader|metal] [--chrome /path] [--json]
 
@@ -321,7 +322,7 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
     await dropPage.close();
   }
 
-  // 3d. Tab hidden -> visible: poster swap paused while hidden, camera reconnect deferred until visible.
+  // 3d. Tab hidden -> visible: poster swap paused and camera off while hidden, reconnected once visible.
   const visPage = await openPage(cdp, port, {
     initScript: buildProbeScript(),
     url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=99`,
@@ -329,7 +330,10 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
   });
   const coverTab = await cdp.send('Target.createTarget', { url: 'about:blank' });
   try {
+    // Opening the cover tab hid the app, which only opens the camera while it is visible.
+    await cdp.send('Target.activateTarget', { targetId: visPage.targetId });
     await waitBooted(visPage);
+    await waitFor(() => visPage.evaluate(`window.__replay.getState().trackState === 'live'`), { timeoutMs: 5000 });
     await cdp.send('Target.activateTarget', { targetId: coverTab.targetId });
     await sleep(200);
     const hiddenCheck = await visPage.evaluate(`(() => {
@@ -833,6 +837,172 @@ async function suiteTouchFallback(cdp, port, checks) {
   if (!asJson) console.log(`touch-fallback: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
+/** 9. Unattended recovery: a failed, lost, refused or hidden camera and broken hand tracking all come back. */
+async function suiteAutoRecovery(cdp, port, checks) {
+  const startedAt = Date.now();
+  const check = (id, pass, detail) => checks.push({ id: `auto-recovery:${id}`, pass: Boolean(pass), detail });
+  const open = (query, options = {}) =>
+    openPage(cdp, port, {
+      initScript: buildProbeScript() + (options.initScript ?? ''),
+      url: `http://127.0.0.1:${port}/?debug=1&tier=default&seed=7&${query}`,
+      viewport: options.viewport ?? { width: 1280, height: 800, dpr: 1 }
+    });
+  const read = (page) =>
+    page.evaluate(`(() => {
+      const r = window.__replay.getState();
+      const m = window.__debugMetrics.snapshot();
+      const shown = (id) => document.getElementById(id)?.hidden === false;
+      return {
+        error: shown('camera-error') ? document.getElementById('error-code').textContent : null,
+        reconnecting: shown('error-status'),
+        caption: document.querySelector('.caption').textContent,
+        asked: r.constraintsCount, opens: r.cameraOpens, track: r.trackState,
+        detects: r.detectCalls, recognizers: r.recognizersCreated,
+        draws: m.draws, composites: window.__probe.cameraComposites, status: m.mediapipeStatus,
+        swaps: m.events.posterSwaps, errors: m.errors
+      };
+    })()`);
+  /** Waits until `test(state)` holds, and returns that state with the ms it took, or null. */
+  const until = async (page, test, timeoutMs) => {
+    const from = Date.now();
+    return waitFor(
+      async () => {
+        const state = await read(page).catch(() => null);
+        return state && test(state) ? { ...state, ms: Date.now() - from } : null;
+      },
+      { timeoutMs, intervalMs: 60 }
+    );
+  };
+  /** Nothing is drawn, sampled or swapped while the error screen covers the poster. */
+  const isIdle = async (page) => {
+    const before = await read(page);
+    await sleep(900);
+    const after = await read(page);
+    const idle = after.draws === before.draws && after.composites === before.composites && after.caption === before.caption;
+    return { idle, before: before.draws, after: after.draws };
+  };
+  const isRunning = (from) => (s) => s.error === null && s.draws > from.draws + 10 && s.detects > from.detects + 3 && s.composites > from.composites;
+
+  // 9a. No camera at start (desktop and phone width): the error screen says it is reconnecting, the
+  // loops behind it stop, and the same poster comes back once the camera works.
+  for (const [label, viewport] of [
+    ['desktop', { width: 1280, height: 800, dpr: 1 }],
+    ['phone', { width: 390, height: 844, dpr: 2, mobile: true }]
+  ]) {
+    const page = await open('replay=camera-error-NotReadableError', { viewport });
+    try {
+      const failed = await until(page, (s) => s.error, 10000);
+      check(`${label}-start-failure-shown`, failed?.error === 'NotReadableError' && failed.reconnecting, failed);
+      const idle = await isIdle(page);
+      check(`${label}-idle-while-retrying`, idle.idle, idle);
+      const retried = await until(page, (s) => s.asked >= 2, 4000);
+      check(`${label}-retries-by-itself`, retried?.error === 'NotReadableError', retried);
+      await page.evaluate('window.__replay.setCameraError(null)');
+      const back = await until(page, isRunning(retried ?? failed), 8000);
+      check(`${label}-returns-to-poster`, back?.caption === failed?.caption && back.opens === 1, back);
+      const realErrors = filterRealErrors(back?.errors, [/Simulated NotReadableError/]);
+      check(`${label}-no-unexpected-errors`, back && realErrors.length === 0, realErrors);
+    } finally {
+      await page.close();
+    }
+  }
+
+  // 9b. Disconnect while running. A camera back within the first retry never shows the error
+  // screen; one that stays away does, until it is back.
+  const lostPage = await open('replay=manual');
+  try {
+    await waitBooted(lostPage);
+    const start = await until(lostPage, (s) => s.detects > 3 && s.composites > 0, 8000);
+    let sawError = false;
+    await lostPage.evaluate('window.__replay.disconnectCamera()');
+    const blip = await until(lostPage, (s) => ((sawError ||= s.error !== null), s.opens === 2 && isRunning(start)(s)), 6000);
+    check('short-disconnect-keeps-poster', blip && !sawError && blip.ms >= 1500, { sawError, ms: blip?.ms });
+
+    await lostPage.evaluate(`window.__replay.setCameraError('NotFoundError'); window.__replay.disconnectCamera()`);
+    const lost = await until(lostPage, (s) => s.error, 9000);
+    check('long-disconnect-shows-error', lost?.error === 'NotFoundError' && lost.reconnecting, lost);
+    const idle = await isIdle(lostPage);
+    check('long-disconnect-idle', idle.idle, idle);
+    await lostPage.evaluate('window.__replay.setCameraError(null)');
+    const back = await until(lostPage, isRunning(await read(lostPage)), 20000);
+    check('long-disconnect-recovers', back?.opens === 3 && back.caption === lost?.caption, back);
+  } finally {
+    await lostPage.close();
+  }
+
+  // 9c. A refused camera keeps its screen as it was, isn't asked for again while it is refused, and
+  // comes back after it is allowed. The few-minute wait runs 100 times faster here.
+  const refusedPage = await open('replay=camera-error-NotAllowedError', {
+    initScript: `
+      window.__permission = 'denied';
+      navigator.permissions.query = async () => ({ state: window.__permission });
+      const realTimeout = window.setTimeout;
+      window.setTimeout = (fn, ms, ...rest) => realTimeout(fn, ms >= 100000 ? ms / 100 : ms, ...rest);`
+  });
+  try {
+    const shown = await until(refusedPage, (s) => s.error, 10000);
+    check('refused-screen-unchanged', shown?.error === 'NotAllowedError' && !shown.reconnecting, shown);
+    await sleep(4200); // two checks
+    const later = await read(refusedPage);
+    check('refused-is-not-asked-again', later.asked === 1 && later.error === 'NotAllowedError' && later.draws === shown?.draws, later);
+    await refusedPage.evaluate(`window.__permission = 'granted'; window.__replay.setCameraError(null)`);
+    const back = await until(refusedPage, isRunning(later), 6000);
+    check('allowed-later-recovers', back, back);
+  } finally {
+    await refusedPage.close();
+  }
+
+  // 9d. The camera is off while the tab is hidden and back on when it is shown.
+  const hiddenPage = await open('replay=manual');
+  const coverTab = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  try {
+    await cdp.send('Target.activateTarget', { targetId: hiddenPage.targetId });
+    await waitBooted(hiddenPage);
+    const running = await until(hiddenPage, (s) => s.track === 'live' && s.detects > 3, 8000);
+    await cdp.send('Target.activateTarget', { targetId: coverTab.targetId });
+    const off = await until(hiddenPage, (s) => s.track === 'ended', 3000);
+    await sleep(2500);
+    const stillOff = await read(hiddenPage);
+    check('hidden-turns-camera-off', running && off && stillOff.track === 'ended' && stillOff.opens === running.opens, stillOff);
+    await cdp.send('Target.activateTarget', { targetId: hiddenPage.targetId });
+    const back = await until(hiddenPage, (s) => s.track === 'live' && isRunning(stillOff)(s), 4000);
+    check('shown-turns-camera-on', back?.opens === running?.opens + 1, back);
+  } finally {
+    await cdp.send('Target.closeTarget', { targetId: coverTab.targetId }).catch(() => {});
+    await hiddenPage.close();
+  }
+
+  // 9e. Ten tracking errors in a row: the poster keeps running and a new recognizer takes over.
+  const trackPage = await open('replay=manual');
+  try {
+    await waitBooted(trackPage);
+    await until(trackPage, (s) => s.detects > 3, 8000);
+    await trackPage.evaluate('window.__replay.setOverride({ throwError: true })');
+    const stopped = await until(trackPage, (s) => s.status === 'stopped', 5000);
+    await trackPage.evaluate('window.__replay.clearOverride()');
+    await sleep(900);
+    const meanwhile = await read(trackPage);
+    check('tracking-failure-keeps-poster', stopped && meanwhile.error === null && meanwhile.draws > stopped.draws + 10, meanwhile);
+    const back = await until(trackPage, (s) => s.recognizers === 2 && s.detects > meanwhile.detects + 5, 5000);
+    check('tracking-recovers', back?.status === 'replay', back);
+  } finally {
+    await trackPage.close();
+  }
+
+  // 9f. Choosing touch mode ends the retries: the camera must not come on afterwards.
+  const touchPage = await open('replay=camera-error-NotReadableError');
+  try {
+    await until(touchPage, (s) => s.error, 10000);
+    await touchPage.evaluate(`document.getElementById('use-touch').click(); window.__replay.setCameraError(null)`);
+    await sleep(3000);
+    const state = await read(touchPage);
+    check('touch-mode-ends-retries', state.opens === 0 && state.asked === 1 && state.error === null && state.status === 'disabled', state);
+  } finally {
+    await touchPage.close();
+  }
+  if (!asJson) console.log(`auto-recovery: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+}
+
 async function main() {
   const watchdog = setTimeout(() => {
     console.error('browser-e2e did not finish within 10 minutes');
@@ -854,7 +1024,8 @@ async function main() {
     ['canvas2d-fallback', () => suiteCanvas2DFallback(cdp, port, checks)],
     ['step-pacing', () => suiteStepPacing(cdp, port, checks)],
     ['prod-default', () => suiteProdZeroOverhead(cdp, port, checks, requests)],
-    ['touch-fallback', () => suiteTouchFallback(cdp, port, checks)]
+    ['touch-fallback', () => suiteTouchFallback(cdp, port, checks)],
+    ['auto-recovery', () => suiteAutoRecovery(cdp, port, checks)]
   ];
 
   try {

@@ -87,3 +87,39 @@ test('detect() enforces strictly increasing integer timestamps and defaults miss
   recognizer.close();
   assert.equal(closed, true);
 });
+
+test('a lost WebGL context is an error, and every recognizer gives its context back', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const contexts = [];
+  const createCanvas = () => {
+    const gl = { lost: false, isContextLost: () => gl.lost, getExtension: () => ({ loseContext: () => (gl.lost = true) }) };
+    contexts.push(gl);
+    return { getContext: (type) => (type === 'webgl2' ? gl : null) };
+  };
+  const deps = {
+    createCanvas,
+    FilesetResolver: { forVisionTasks: async () => ({}) },
+    GestureRecognizer: {
+      createFromOptions: async (_fileset, { baseOptions, canvas }) => {
+        assert.ok(canvas);
+        if (baseOptions.delegate === 'GPU') throw new Error('no webgl delegate');
+        return {
+          recognizeForVideo: () => ({}),
+          close() {
+            throw new Error('already gone');
+          }
+        };
+      }
+    }
+  };
+  const recognizer = await createGestureRecognizer(deps);
+  assert.deepEqual(contexts.map((gl) => gl.lost), [true, false], 'the failed GPU attempt kept its context');
+  recognizer.detect({}, 1);
+
+  contexts[1].lost = true;
+  assert.throws(() => recognizer.detect({}, 2), /lost its WebGL context/);
+
+  contexts[1].lost = false;
+  assert.throws(() => recognizer.close());
+  assert.equal(contexts[1].lost, true);
+});

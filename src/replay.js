@@ -169,7 +169,7 @@ export const FIXTURE_NAMES = [
 function createSyntheticCamera(fixture, params) {
   const width = Number(params?.get('camW')) || 640;
   const height = Number(params?.get('camH')) || 360;
-  const cameraErrorParam = params?.get('cameraError') || (fixture.startsWith('camera-error-') ? fixture.slice('camera-error-'.length) : null);
+  let cameraError = params?.get('cameraError') || (fixture.startsWith('camera-error-') ? fixture.slice('camera-error-'.length) : null);
   const overconstrainedOnce = fixture === 'camera-overconstrained' || params?.get('overconstrainedOnce') === '1';
 
   const canvas = document.createElement('canvas');
@@ -234,9 +234,9 @@ function createSyntheticCamera(fixture, params) {
   const fakeMediaDevices = {
     async getUserMedia(constraints) {
       constraintsLog.push(constraints);
-      if (cameraErrorParam) {
-        const err = new DOMException(`Simulated ${cameraErrorParam}`, cameraErrorParam);
-        if (cameraErrorParam === 'OverconstrainedError') {
+      if (cameraError) {
+        const err = new DOMException(`Simulated ${cameraError}`, cameraError);
+        if (cameraError === 'OverconstrainedError') {
           try {
             Object.defineProperty(err, 'constraint', { value: 'frameRate' });
           } catch {
@@ -283,6 +283,10 @@ function createSyntheticCamera(fixture, params) {
   return {
     disconnectCamera,
     setFramesPaused,
+    /** Makes every later getUserMedia call fail with this error name, or succeed again if null. */
+    setCameraError(name) {
+      cameraError = name;
+    },
     getState() {
       return {
         cameraOpens,
@@ -305,7 +309,8 @@ export function initReplay(fixture, params) {
   let engine = null;
   let timelineStartMs = null;
   let detectCalls = 0;
-  let closed = false;
+  let recognizersCreated = 0;
+  let closed = false; // whether the latest recognizer is closed
   let errorThrows = 0;
   let currentPhase = 'init';
   let done = false;
@@ -361,6 +366,8 @@ export function initReplay(fixture, params) {
       engine = eng;
     },
     createRecognizer() {
+      recognizersCreated++;
+      closed = false;
       return {
         detect(_video, timestamp) {
           detectCalls++;
@@ -430,6 +437,7 @@ export function initReplay(fixture, params) {
     },
     disconnectCamera: camera.disconnectCamera,
     setFramesPaused: camera.setFramesPaused,
+    setCameraError: camera.setCameraError,
     setOverride(next) {
       override = next;
     },
@@ -449,6 +457,7 @@ export function initReplay(fixture, params) {
         phase: currentPhase,
         done,
         detectCalls,
+        recognizersCreated,
         closed,
         errorThrows,
         disconnectedOnce,

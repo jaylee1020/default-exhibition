@@ -65,6 +65,7 @@ function drawTiles(sheet, ink, accent) {
 }
 
 const FRAME_INTERVAL = 66; // ms between redraws (~15 fps keeps the upload cost low)
+const CAMERA_GAP = 1000; // ms the last camera picture is held while the camera reopens
 const RIPPLE_SPEED = 260; // px/s
 const RIPPLE_WIDTH = 34; // px
 const RIPPLE_DECAY = 1.1; // 1/s
@@ -178,6 +179,7 @@ export function createHangulBackdrop(video = null) {
   let lastRippleAt = new Map(); // pointer index → where it last sent a ripple
   let lastDraw = -Infinity;
   let clock = 0; // seconds, from the latest tick
+  let gapSince = null; // timestamp of the first tick without a camera frame
 
   /** Reads the camera's brightness per cell into `luma`; false while it has no usable frame. */
   function sampleCamera({ cols, rows, size }) {
@@ -268,6 +270,8 @@ export function createHangulBackdrop(video = null) {
       ripples = ripples.filter((ripple) => clock - ripple.time < 3);
 
       const hasCamera = sampleCamera(backdrop);
+      if (hasCamera) gapSince = null;
+      else if (backdrop.camera && timestamp - (gapSince ??= timestamp) < CAMERA_GAP) return;
       backdrop.camera = hasCamera ? video : null;
       for (let r = 0; r < rows; r++) {
         const rowStart = starts[(r * 17) % starts.length];

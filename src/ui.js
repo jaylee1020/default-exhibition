@@ -52,11 +52,13 @@ const ERROR_ALIASES = {
 const caption = document.querySelector('.caption');
 const splash = document.getElementById('splash');
 const errorScreen = document.getElementById('camera-error');
+const errorStatus = document.getElementById('error-status');
+const retry = document.getElementById('retry');
 const useTouch = document.getElementById('use-touch');
 
 let touchFallback = null;
 
-document.getElementById('retry').addEventListener('click', () => location.reload());
+retry.addEventListener('click', () => location.reload());
 useTouch?.addEventListener('click', () => {
   const handler = touchFallback;
   if (!handler) return;
@@ -111,29 +113,31 @@ export function hideSplash() {
 }
 
 export function hideError() {
-  if (useTouch && document.activeElement === useTouch) {
-    useTouch.blur?.();
+  // A button left focused behind the poster would swallow the keyboard controls.
+  for (const button of [retry, useTouch]) {
+    if (button && document.activeElement === button) button.blur?.();
   }
   errorScreen.hidden = true;
 }
 
-function showError({ title, lines }, error, { allowTouchFallback = false } = {}) {
+function showError({ title, lines }, error, { allowTouchFallback = false, retrying = false } = {}) {
   document.getElementById('error-title').textContent = title;
   document.getElementById('error-message').replaceChildren(
     ...lines.map((line) => Object.assign(document.createElement('p'), { className: 'prompt', textContent: line }))
   );
   // The raw error name, so a visitor's screenshot says what actually failed.
   document.getElementById('error-code').textContent = error?.name ?? '';
+  if (errorStatus) errorStatus.hidden = !retrying;
   if (useTouch) useTouch.hidden = !allowTouchFallback;
   errorScreen.hidden = false;
   hideSplash();
 }
 
-/** Explains a failed camera start. */
-export function showCameraError(error, onUseWithoutCamera = null) {
+/** Explains why there is no camera. `retrying` adds a line saying it reconnects by itself. */
+export function showCameraError(error, onUseWithoutCamera = null, { retrying = false } = {}) {
   touchFallback = typeof onUseWithoutCamera === 'function' ? onUseWithoutCamera : null;
   const name = ERROR_ALIASES[error?.name] ?? error?.name;
-  showError(CAMERA_ERRORS[name] ?? CAMERA_ERRORS.default, error, { allowTouchFallback: true });
+  showError(CAMERA_ERRORS[name] ?? CAMERA_ERRORS.default, error, { allowTouchFallback: true, retrying });
 }
 
 /** Shown when the camera started but the poster itself failed to start. */

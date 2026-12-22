@@ -2,14 +2,14 @@ import { createHangulBackdrop } from './backdrop.js';
 import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
 import { startTouchInput } from './touch.js';
-import { hideSplash, posterInsets, showCameraError, showCaption, showStartupError } from './ui.js';
+import { createHandTracker } from './tracking.js';
+import { hideError, hideSplash, posterInsets, showCameraError, showCaption, showStartupError } from './ui.js';
 import { viewportSize } from './util.js';
 import { createVictoryDetector } from './victory.js';
 
 const NEXT_POSTER_KEYS = new Set([' ', 'Enter', 'ArrowRight']);
 const HANDS_TIMEOUT = 500; // ms without a camera frame after which hands are dropped
 const FALLBACK_DETECT_INTERVAL = 31; // ms, when requestVideoFrameCallback is unavailable
-const MAX_TRACKING_ERRORS = 10; // consecutive detect errors before disabling hand tracking
 const RESIZE_DEBOUNCE = 150; // ms
 
 const shell = document.querySelector('.app-shell');
@@ -49,11 +49,11 @@ function createNewFrameCheck(videoElement) {
 }
 
 /**
- * Animates the poster every frame. When `recognizerReady` is provided, hand tracking runs on
- * new camera frames once it resolves; when `null`, only the poster loop runs (touch fallback).
- * Returns a function that stops the loop.
+ * Animates the poster every frame. With `tracker`, hand tracking also runs on new camera frames;
+ * with `null`, only the poster runs (touch fallback). Returns `start()` and `stop()`: stop it
+ * while a screen covers the poster.
  */
-function runFrameLoop(engine, recognizerReady, telemetry) {
+function createFrameLoop(engine, tracker, telemetry) {
   const updateEngine = (now) => {
     if (telemetry) {
       const t0 = performance.now();
@@ -64,51 +64,23 @@ function runFrameLoop(engine, recognizerReady, telemetry) {
     }
   };
 
-  if (!recognizerReady) {
-    let frame = 0;
-    const tick = (now) => {
-      frame = requestAnimationFrame(tick);
-      updateEngine(now);
-    };
-    tick(performance.now());
-    return () => cancelAnimationFrame(frame);
-  }
-
-  let recognizer = null;
-  let frame = 0;
-  recognizerReady.then((ready) => (recognizer = ready));
-
-  const isNewFrame = createNewFrameCheck(video);
+  const isNewFrame = tracker && createNewFrameCheck(video);
   const detectVictory = createVictoryDetector(() => {
     telemetry?.onVictory();
     engine.next();
   });
+  let frame = 0;
   let lastDetection = -Infinity;
-  let consecutiveErrors = 0;
 
   function trackHands(now) {
     const t0 = telemetry ? performance.now() : 0;
-    try {
-      const { hands, gestures } = recognizer.detect(video, now);
-      consecutiveErrors = 0;
-      engine.setHands(hands, video.videoWidth, video.videoHeight);
-      detectVictory(gestures, now);
-      lastDetection = now;
-      telemetry?.onDetect(performance.now() - t0, hands.length, gestures, now, engine.getStats());
-    } catch (error) {
-      consecutiveErrors++;
-      engine.clearHands();
-      if (consecutiveErrors === 1) {
-        console.warn('Hand tracking error:', error);
-      }
-      if (consecutiveErrors >= MAX_TRACKING_ERRORS) {
-        // Repeated failures (not a single glitch during reconnect): stop rather than spam.
-        console.error('Hand tracking stopped:', error);
-        recognizer.close();
-        recognizer = null;
-      }
-      telemetry?.onDetectError(consecutiveErrors, recognizer === null, engine.getStats());
-    }
+    const result = tracker.detect(video, now);
+    if (!result) return;
+    const { hands, gestures } = result;
+    engine.setHands(hands, video.videoWidth, video.videoHeight);
+    detectVictory(gestures, now);
+    lastDetection = now;
+    telemetry?.onDetect(performance.now() - t0, hands.length, gestures, now, engine.getStats());
   }
 
   function tick(now) {
@@ -116,11 +88,12 @@ function runFrameLoop(engine, recognizerReady, telemetry) {
     // hand tracking so a slow detection never holds back the poster (hands apply next frame).
     frame = requestAnimationFrame(tick);
     updateEngine(now);
+    if (!tracker) return;
     const hasVideoFrame =
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
       video.videoHeight > 0;
-    if (recognizer && hasVideoFrame && isNewFrame(now)) {
+    if (tracker.poll(now) && hasVideoFrame && isNewFrame(now)) {
       trackHands(now);
     } else if (now - lastDetection > HANDS_TIMEOUT) {
       // The camera stalled or disconnected: don't leave particles pushed by a stale hand.
@@ -128,9 +101,17 @@ function runFrameLoop(engine, recognizerReady, telemetry) {
       telemetry?.onHandsCleared(engine.getStats());
     }
   }
-  // Draw the first frame now rather than a frame later.
-  tick(performance.now());
-  return () => cancelAnimationFrame(frame);
+
+  return {
+    start() {
+      // Draw the first frame now rather than a frame later.
+      if (!frame) tick(performance.now());
+    },
+    stop() {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+  };
 }
 
 function requestFullscreen() {
@@ -239,7 +220,6 @@ async function boot(replay, telemetry) {
 
   let engine = null;
   let touchMode = false;
-  let cameraFailed = false;
   bindControls(
     () => {
       if (!engine) return false;
@@ -249,10 +229,9 @@ async function boot(replay, telemetry) {
     () => !touchMode
   );
 
-  // Hand tracking is imported lazily so that, if it fails to load, the poster still runs. The
-  // import starts now but resolves only after the poster engine below has read the GPU name
-  // that the tier and the hand-tracking delegate depend on.
-  const gesture = replay ? null : import('./gesture.js');
+  // Hand tracking is imported lazily so that, if it fails to load, the poster still runs. Start
+  // fetching now; the tracker below imports it again and reports any failure.
+  if (!replay) import('./gesture.js').catch(() => {});
 
   // The poster starts first, so it is up while the visitor answers the camera prompt.
   const size = viewportSize();
@@ -268,50 +247,75 @@ async function boot(replay, telemetry) {
   replay?.attachEngine?.(engine);
   watchViewport(engine, size, telemetry);
 
-  const recognizerReady = (
-    replay
-      ? Promise.resolve(replay.createRecognizer())
-      : gesture
-          .then(({ createGestureRecognizer }) => createGestureRecognizer())
-          .catch((error) => {
-            console.error('Hand tracking is unavailable:', error);
-            return null;
-          })
-  ).then((ready) => {
-    if (!cameraFailed) {
-      telemetry?.onMediaPipeReady(performance.now(), ready ? (replay ? 'replay' : 'ready') : 'unavailable');
+  // Created after the poster engine has read the GPU name that the delegate depends on.
+  const tracker = createHandTracker(
+    async () => {
+      if (replay) return replay.createRecognizer();
+      const { createGestureRecognizer } = await import('./gesture.js');
+      return createGestureRecognizer();
+    },
+    {
+      onReady: (ok) =>
+        telemetry?.onMediaPipeReady(performance.now(), ok ? (replay ? 'replay' : 'ready') : 'unavailable'),
+      onError: (count, trackingStopped) => {
+        engine.clearHands();
+        telemetry?.onDetectError(count, trackingStopped, engine.getStats());
+      }
     }
-    return ready;
-  });
+  );
 
-  const stopLoop = runFrameLoop(engine, recognizerReady, telemetry);
+  const loop = createFrameLoop(engine, tracker, telemetry);
+  loop.start();
 
-  try {
-    await startCamera(video);
-  } catch (error) {
-    cameraFailed = true;
-    stopLoop();
-    engine.setPaused(true);
-    recognizerReady.then((recognizer) => recognizer?.close());
-    console.error(error);
-    showCameraError(error, () => {
-      if (touchMode) return;
-      touchMode = true;
-      shell.classList.add('touch-mode');
-      engine.setPaused(false);
-      engine.clearHands();
-      engine.setBackdrop(createHangulBackdrop());
-      startTouchInput(shell, (points) => {
-        engine.setPointers(points);
-        telemetry?.onPointers?.(points.length, engine.getStats());
-      });
-      runFrameLoop(engine, null, telemetry);
-      telemetry?.onTouchMode?.(performance.now(), engine.getStats());
+  let hasBackdrop = false;
+  let shownError = null; // name of the camera error on screen
+
+  const useWithoutCamera = () => {
+    if (touchMode) return;
+    touchMode = true;
+    stopCamera();
+    tracker.close();
+    shell.classList.add('touch-mode');
+    engine.setPaused(false);
+    engine.clearHands();
+    engine.setBackdrop(createHangulBackdrop());
+    startTouchInput(shell, (points) => {
+      engine.setPointers(points);
+      telemetry?.onPointers?.(points.length, engine.getStats());
     });
-    return;
-  }
-  telemetry?.onCameraReady(performance.now());
-  engine.setBackdrop(createHangulBackdrop(video));
+    createFrameLoop(engine, null, telemetry).start();
+    telemetry?.onTouchMode?.(performance.now(), engine.getStats());
+  };
+
+  // A camera that disconnects leaves the poster up for the first quick retry. Once an attempt has
+  // failed, the error screen covers the poster, so everything behind it stops until it is back.
+  const stopCamera = startCamera(video, {
+    onLive() {
+      if (shownError !== null) {
+        shownError = null;
+        hideError();
+        engine.setPaused(false);
+        loop.start();
+      }
+      if (hasBackdrop) return;
+      hasBackdrop = true;
+      telemetry?.onCameraReady(performance.now());
+      engine.setBackdrop(createHangulBackdrop(video));
+    },
+    onError(error, { retrying }) {
+      const name = String(error?.name);
+      if (name === shownError) {
+        console.warn('Camera is still unavailable:', error);
+        return;
+      }
+      shownError = name;
+      loop.stop();
+      engine.setPaused(true);
+      engine.clearHands();
+      console.error(error);
+      showCameraError(error, useWithoutCamera, { retrying });
+    }
+  });
 }
 
 // `?debug=1` shows console errors and a live status panel on screen.
