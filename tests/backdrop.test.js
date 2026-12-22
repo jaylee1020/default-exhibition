@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { backdropKeywords } from '../src/content.js';
-import { buildWordCycle, fieldAt, particleMask, updateTrail } from '../src/backdrop.js';
+import { buildWordCycle, cameraCover, fieldAt, particleMask, updateTrail } from '../src/backdrop.js';
 
 test('the field stays within 0..1 everywhere', () => {
   const ripples = [{ x: 100, y: 100, time: 0 }];
@@ -22,6 +22,33 @@ test('a touch brightens the field under it, and its ripple travels outwards', ()
   const ripple = [{ x: 0, y: 300, time: 0 }];
   // After 1 s the ring is ~260 px out: stronger there than at its centre.
   assert.ok(at(260, 300, 1, ripple) - at(260, 300, 1) > at(0, 300, 1, ripple) - at(0, 300, 1));
+});
+
+test('skipping far ripples and touches does not visibly change the field', () => {
+  // fieldAt before the cutoff, for one ripple and one touch on top of the idle pattern.
+  const full = (x, y, time, ripple, pointer) => {
+    const age = time - ripple.time;
+    const offset = (Math.hypot(x - ripple.x, y - ripple.y) - age * 260) / 34;
+    const d = Math.hypot(x - pointer.x, y - pointer.y) / 90;
+    const value = fieldAt(x, y, time) + Math.exp(-age * 1.1 - offset * offset) * 0.9 + Math.exp(-d * d) * 0.85;
+    return Math.min(1, value);
+  };
+  const ripple = { x: 400, y: 300, time: 0 };
+  const pointer = { x: 120, y: 500 };
+  for (let x = 0; x < 1000; x += 23) {
+    for (let y = 0; y < 800; y += 29) {
+      for (const time of [0.1, 0.9, 2.5]) {
+        assert.ok(Math.abs(fieldAt(x, y, time, [ripple], [pointer]) - full(x, y, time, ripple, pointer)) < 1e-6, `${x},${y},${time}`);
+      }
+    }
+  }
+});
+
+test('the camera covers the screen like landmarksToScreen crops it', () => {
+  const video = { videoWidth: 1280, videoHeight: 720 };
+  assert.deepEqual(cameraCover(video, 1280, 720), { x: 0, y: 0, w: 1280, h: 720 });
+  assert.deepEqual(cameraCover(video, 360, 720), { x: -460, y: 0, w: 1280, h: 720 });
+  assert.deepEqual(cameraCover(video, 1280, 360), { x: 0, y: -180, w: 1280, h: 720 });
 });
 
 test('the background repeats intact preface keywords according to their counts', () => {

@@ -325,7 +325,7 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
       return ctx;
     };
 
-    // Only count a composite if the same source canvas contains video and Hangul.
+    // Canvas 2D: only count a composite if the same source canvas contains video and Hangul.
     const cameraLayers = new WeakSet();
     const glyphSheets = new WeakSet();
     const glyphLayers = new WeakSet();
@@ -349,10 +349,17 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
 
     for (const proto of [WebGLRenderingContext.prototype, window.WebGL2RenderingContext?.prototype]) {
       if (!proto) continue;
+      // WebGL: count a camera upload only while the glyph grid is painted down to the bottom edge.
+      let gridReachesBottom = false;
       const texImage2D = proto.texImage2D;
       proto.texImage2D = function (...args) {
         const result = texImage2D.apply(this, args);
-        if (this.canvas?.classList?.contains('poster') && glyphLayers.has(args.at(-1)) && cameraLayers.has(args.at(-1))) probe.cameraComposites++;
+        if (!this.canvas?.classList?.contains('poster')) return result;
+        const source = args.at(-1);
+        if (source instanceof Uint8Array && args[3] > 1) {
+          gridReachesBottom = args[4] * 8 >= innerHeight && source.subarray(-args[3] * 4).some((v, i) => i % 4 === 2 && v > 0);
+        }
+        if (source instanceof HTMLVideoElement && gridReachesBottom) probe.cameraComposites++;
         return result;
       };
       const drawArrays = proto.drawArrays;
