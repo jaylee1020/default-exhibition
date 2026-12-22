@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { backdropKeywords } from '../src/content.js';
-import { buildWordCycle, cameraCover, fieldAt, particleMask, updateTrail } from '../src/backdrop.js';
+import { buildWordCycle, cameraCover, createHangulBackdrop, fieldAt, particleMask, updateTrail } from '../src/backdrop.js';
 
 test('the field stays within 0..1 everywhere', () => {
   const ripples = [{ x: 100, y: 100, time: 0 }];
@@ -88,4 +88,42 @@ test('fingertips leave independent local highlights that fade with elapsed time'
   assert.ok(Math.abs(trail[39] - Math.exp(-1)) < 1e-6);
   updateTrail(trail, 40, 1, [], 1500);
   assert.ok(trail.every((v) => v < 0.01));
+});
+
+test('the camera picture is held briefly while the camera reopens, then the pattern takes over', (t) => {
+  const context = new Proxy(
+    { getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(200) }), createLinearGradient: () => ({ addColorStop() {} }) },
+    { get: (target, key) => target[key] ?? (() => {}), set: () => true }
+  );
+  const canvas = { getContext: () => context };
+  Object.defineProperty(context, 'canvas', { value: canvas });
+  const saved = { document: globalThis.document, ImageData: globalThis.ImageData };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.document = { createElement: () => canvas };
+  globalThis.ImageData = class {
+    constructor(width, height) {
+      Object.assign(this, { width, height, data: new Uint8ClampedArray(width * height * 4) });
+    }
+  };
+
+  const video = { readyState: 4, videoWidth: 640, videoHeight: 360 };
+  const backdrop = createHangulBackdrop(video);
+  backdrop.resize({ width: 80, height: 40 });
+  backdrop.tick(1000);
+  const { version } = backdrop;
+  const cells = [...backdrop.cells];
+  assert.equal(backdrop.camera, video);
+
+  video.readyState = 0;
+  for (const now of [1100, 1600, 2099]) backdrop.tick(now);
+  assert.equal(backdrop.version, version);
+  assert.deepEqual([...backdrop.cells], cells);
+
+  backdrop.tick(2200);
+  assert.equal(backdrop.camera, null);
+  assert.ok(backdrop.version > version);
+
+  video.readyState = 4;
+  backdrop.tick(2300);
+  assert.equal(backdrop.camera, video);
 });
