@@ -3,8 +3,9 @@ import { backdropKeywords } from './content.js';
 // Camera mode uses mirrored video luminance to shade each Hangul glyph. Touch mode uses
 // a slow interference pattern with ripples. Fade glyphs under the moving poster particles.
 //
-// The field is drawn into a transparent 2D canvas a few times a second; the renderer paints it
-// under the particles (`draw(..., backdrop)`), re-uploading only when `version` changes.
+// This module only decides what goes where, a few times a second: a tile and an alpha per grid
+// cell, and a mask around the particles. backdrop-painters.js draws the result under the
+// particles, uploading again only when `version` (or `tilesVersion`) changes.
 
 // Space each word's occurrences evenly through a cycle. A camera change affects
 // the tone only, so neighboring syllables stay in reading order.
@@ -29,12 +30,12 @@ for (const word of words) {
 
 const TONE_COUNT = 12;
 const INVERSE = 8;
-const CELL = 8; // CSS px
-const TILE = 20; // rasterize once at Retina resolution
+export const CELL = 8; // CSS px
+export const TILE = 20; // rasterize once at Retina resolution
 const DITHER = [-0.75, 0.25, 0.75, -0.25];
 
-function createTiles(ink, accent) {
-  const sheet = document.createElement('canvas');
+/** Draws every glyph in every tone onto `sheet`, one TILE-sized column per glyph. */
+function drawTiles(sheet, ink, accent) {
   sheet.width = TILE * glyphs.length;
   sheet.height = TILE * 6; // ink, accent, then four inverse shades
   const ctx = sheet.getContext('2d');
@@ -61,17 +62,16 @@ function createTiles(ink, accent) {
   ctx.globalCompositeOperation = 'source-atop';
   ctx.fillStyle = lift;
   ctx.fillRect(0, TILE, sheet.width, sheet.height - TILE);
-  return sheet;
 }
 
 const FRAME_INTERVAL = 66; // ms between redraws (~15 fps keeps the upload cost low)
-const MAX_DEVICE_PIXEL_RATIO = 2;
 const RIPPLE_SPEED = 260; // px/s
 const RIPPLE_WIDTH = 34; // px
 const RIPPLE_DECAY = 1.1; // 1/s
 const RIPPLE_SPACING = 48; // px a finger moves before it sends out another ripple
 const MAX_RIPPLES = 16;
 const GLOW_RADIUS = 90; // px around an active touch
+const FAR = 16; // squared distance in falloff widths past which exp(-FAR) adds nothing visible
 
 /** Field strength 0–1 at (x, y) CSS px and `time` seconds. Exported for tests. */
 export function fieldAt(x, y, time, ripples = [], pointers = []) {
@@ -81,19 +81,22 @@ export function fieldAt(x, y, time, ripples = [], pointers = []) {
   let value = ((a + b) / 4 + 0.5) ** 1.5 * 0.72;
   for (const ripple of ripples) {
     const age = time - ripple.time;
-    const distance = Math.hypot(x - ripple.x, y - ripple.y);
-    const offset = (distance - age * RIPPLE_SPEED) / RIPPLE_WIDTH;
-    value += Math.exp(-age * RIPPLE_DECAY - offset * offset) * 0.9;
+    const dx = x - ripple.x;
+    const dy = y - ripple.y;
+    const offset = (Math.sqrt(dx * dx + dy * dy) - age * RIPPLE_SPEED) / RIPPLE_WIDTH;
+    if (offset * offset < FAR) value += Math.exp(-age * RIPPLE_DECAY - offset * offset) * 0.9;
   }
   for (const pointer of pointers) {
-    const d = Math.hypot(x - pointer.x, y - pointer.y) / GLOW_RADIUS;
-    value += Math.exp(-d * d) * 0.85;
+    const dx = x - pointer.x;
+    const dy = y - pointer.y;
+    const distSq = (dx * dx + dy * dy) / (GLOW_RADIUS * GLOW_RADIUS);
+    if (distSq < FAR) value += Math.exp(-distSq) * 0.85;
   }
   return Math.min(1, Math.max(0, value));
 }
 
 // The particle mask is sampled twice as finely as the type. Distribute each point
-// between adjacent samples, then let canvas interpolate the alpha at display resolution.
+// between adjacent samples, then let the painter interpolate the alpha at display resolution.
 const MASK_STEP = CELL / 2;
 export function particleMask(particles, width, height, density, rgba) {
   density.fill(0);
@@ -139,32 +142,35 @@ export function updateTrail(trail, cols, rows, points, elapsed) {
   }
 }
 
-// Match landmarksToScreen: center-crop to cover, then mirror horizontally.
-function drawCamera(ctx, video, width, height) {
+/** Center-crops the camera frame to cover the screen, in CSS px (matches landmarksToScreen). */
+export function cameraCover(video, width, height) {
   const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
   const w = video.videoWidth * scale;
   const h = video.videoHeight * scale;
+  return { x: (width - w) / 2, y: (height - h) / 2, w, h };
+}
+
+/** Draws the camera mirrored, covering `width` x `height` CSS px. */
+export function drawCamera(ctx, video, width, height) {
+  const { x, y, w, h } = cameraCover(video, width, height);
   ctx.save();
   try {
     ctx.translate(width, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(video, (width - w) / 2, (height - h) / 2, w, h);
+    ctx.drawImage(video, x, y, w, h);
   } finally {
     ctx.restore();
   }
 }
 
+/**
+ * `video` is the camera, or null for the touch-mode pattern. Painters read `cols`, `rows`,
+ * `size`, `cells` (RGBA bytes per cell: tile column, tile row, alpha, unused), `mask` (ImageData
+ * whose alpha hides the type), `tiles` and `camera` (the video while it has a frame, else null).
+ */
 export function createHangulBackdrop(video = null) {
   const sampler = video && document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  let size = { width: 0, height: 0 };
-  let cols = 0;
-  let rows = 0;
-  let tiles;
   let luma;
-  const mask = document.createElement('canvas').getContext('2d');
-  let coverage;
   let density;
   let trail;
   let ripples = [];
@@ -173,38 +179,64 @@ export function createHangulBackdrop(video = null) {
   let lastDraw = -Infinity;
   let clock = 0; // seconds, from the latest tick
 
+  /** Reads the camera's brightness per cell into `luma`; false while it has no usable frame. */
+  function sampleCamera({ cols, rows, size }) {
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+    try {
+      sampler.setTransform(1 / CELL, 0, 0, 1 / CELL, 0, 0);
+      drawCamera(sampler, video, size.width, size.height);
+    } catch (error) {
+      if (error.name !== 'InvalidStateError') throw error;
+      return false;
+    }
+    const pixels = sampler.getImageData(0, 0, cols, rows).data;
+    for (let i = 0; i < luma.length; i++) {
+      luma[i] = (0.2126 * pixels[i * 4] + 0.7152 * pixels[i * 4 + 1] + 0.0722 * pixels[i * 4 + 2]) / 255;
+    }
+    return true;
+  }
+
   const backdrop = {
-    canvas,
     version: 0,
+    tilesVersion: 0,
+    cols: 0,
+    rows: 0,
+    size: { width: 0, height: 0 },
+    cells: null,
+    mask: null,
+    tiles: null,
+    camera: null,
 
     // Only poster layout reserves space for the caption. The pattern is full bleed.
-    resize(nextSize) {
-      size = nextSize;
-      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
-      canvas.width = Math.round(size.width * dpr);
-      canvas.height = Math.round(size.height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      cols = Math.ceil(size.width / CELL);
-      rows = Math.ceil(size.height / CELL);
+    resize(size) {
+      const cols = Math.ceil(size.width / CELL);
+      const rows = Math.ceil(size.height / CELL);
       if (sampler) {
         luma = new Float32Array(cols * rows);
         sampler.canvas.width = cols;
-        sampler.canvas.height = Math.max(0, rows);
+        sampler.canvas.height = rows;
       }
-      mask.canvas.width = cols * 2;
-      mask.canvas.height = rows * 2;
-      coverage = cols && rows ? mask.createImageData(cols * 2, rows * 2) : null;
       density = new Float32Array(cols * rows * 4);
       trail = new Float32Array(cols * rows);
+      Object.assign(backdrop, {
+        size,
+        cols,
+        rows,
+        cells: new Uint8Array(cols * rows * 4),
+        mask: cols && rows ? new ImageData(cols * 2, rows * 2) : null,
+        camera: null
+      });
       lastDraw = -Infinity;
-      backdrop.version++; // resizing cleared the canvas; renderers must not keep the old image
+      backdrop.version++;
     },
 
     /** Takes the poster's colors. */
-    setPoster(particles, palette) {
+    setPoster(palette) {
       const ink = palette.text === '#000000' ? '#ffffff' : palette.text;
       const accent = palette.boxes.find((color) => color !== ink) ?? ink;
-      tiles = createTiles(ink, accent);
+      backdrop.tiles ??= document.createElement('canvas');
+      drawTiles(backdrop.tiles, ink, accent);
+      backdrop.tilesVersion++;
       lastDraw = -Infinity;
     },
 
@@ -226,78 +258,42 @@ export function createHangulBackdrop(video = null) {
       if (ripples.length > MAX_RIPPLES) ripples = ripples.slice(-MAX_RIPPLES);
     },
 
-    /** Redraws when due. `timestamp` is the requestAnimationFrame time in ms. */
+    /** Updates the grid when due. `timestamp` is the requestAnimationFrame time in ms. */
     tick(timestamp, particles = []) {
+      const { cols, rows, cells, mask } = backdrop;
       clock = timestamp / 1000;
-      if (timestamp - lastDraw < FRAME_INTERVAL || cols === 0 || rows <= 0) return;
+      if (timestamp - lastDraw < FRAME_INTERVAL || !mask) return;
       updateTrail(trail, cols, rows, pointers, timestamp - lastDraw);
       lastDraw = timestamp;
       ripples = ripples.filter((ripple) => clock - ripple.time < 3);
 
-      ctx.clearRect(0, 0, size.width, size.height);
-      let pixels;
-      const ready = video && video.readyState >= 2 && video.videoWidth && video.videoHeight;
-      if (ready && sampler) {
-        try {
-          sampler.setTransform(1 / CELL, 0, 0, 1 / CELL, 0, 0);
-          drawCamera(sampler, video, size.width, size.height);
-          pixels = sampler.getImageData(0, 0, cols, rows).data;
-          for (let j = 0; j < luma.length; j++) {
-            const i = j * 4;
-            luma[j] = (0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2]) / 255;
-          }
-        } catch (error) {
-          if (error.name !== 'InvalidStateError') throw error;
-        }
-      }
+      const hasCamera = sampleCamera(backdrop);
+      backdrop.camera = hasCamera ? video : null;
       for (let r = 0; r < rows; r++) {
-        const y = r * CELL;
         const rowStart = starts[(r * 17) % starts.length];
         for (let c = 0; c < cols; c++) {
           const cell = r * cols + c;
-          const x = c * CELL;
           let value;
-          if (pixels) {
+          if (hasCamera) {
             // Bring out silhouettes even when the room is too dark for solid tiles.
             const here = luma[cell];
             const edge = Math.max(c ? Math.abs(here - luma[cell - 1]) : 0, r ? Math.abs(here - luma[cell - cols]) : 0);
             value = here + Math.min(0.48, edge * 1.6);
           } else {
-            value = fieldAt(x + CELL / 2, y + CELL / 2, clock, ripples, pointers);
+            value = fieldAt((c + 0.5) * CELL, (r + 0.5) * CELL, clock, ripples, pointers);
           }
           const glow = trail[cell];
           value += (1 - value) * glow;
           // Spatial dithering softens tone boundaries without random flicker between frames.
           const offset = DITHER[(r & 1) * 2 + (c & 1)];
           const tone = Math.max(0, Math.min(TONE_COUNT - 1, Math.floor(value * TONE_COUNT + offset)));
-          const glyph = columns[(rowStart + c) % columns.length];
           const baseAlpha = tone >= INVERSE ? 0.18 + (tone - INVERSE) * 0.045 : 0.21 + value * 0.35;
-          ctx.globalAlpha = baseAlpha + glow * 0.45;
-          const tileRow = tone < 5 ? 0 : tone < INVERSE ? 1 : 2 + tone - INVERSE;
-          ctx.drawImage(tiles, glyph * TILE, tileRow * TILE, TILE, TILE, x, y, CELL, CELL);
+          cells[cell * 4] = columns[(rowStart + c) % columns.length];
+          cells[cell * 4 + 1] = tone < 5 ? 0 : tone < INVERSE ? 1 : 2 + tone - INVERSE;
+          cells[cell * 4 + 2] = Math.round(Math.min(1, baseAlpha + glow * 0.45) * 255);
         }
       }
-      ctx.globalAlpha = 1;
-      if (particles.length) {
-        particleMask(particles, coverage.width, coverage.height, density, coverage.data);
-        mask.putImageData(coverage, 0, 0);
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.drawImage(mask.canvas, 0, 0, cols * CELL, rows * CELL);
-        ctx.globalCompositeOperation = 'source-over';
-      }
-      // Composite the feed last so the particle mask only affects the type.
-      if (ready) {
-        ctx.save();
-        try {
-          ctx.globalCompositeOperation = 'destination-over';
-          ctx.globalAlpha = 0.24;
-          drawCamera(ctx, video, size.width, size.height);
-        } catch (error) {
-          if (error.name !== 'InvalidStateError') throw error;
-        } finally {
-          ctx.restore();
-        }
-      }
+      particleMask(particles, mask.width, mask.height, density, mask.data);
       backdrop.version++;
     }
   };

@@ -282,12 +282,46 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
           shown.useTouchHidden === false,
         shown
       );
+      const covered = await errPage.evaluate(`(() => {
+        const caption = () => document.querySelector('.caption')?.textContent ?? '';
+        const before = caption();
+        window.__replay.nextPoster();
+        return { same: caption() === before, swaps: window.__debugMetrics.snapshot().events.posterSwaps };
+      })()`);
+      check(`error-screen-pauses-posters-${errName}`, covered.same && covered.swaps === 0, covered);
     } finally {
       await errPage.close();
     }
   }
 
-  // 3c. Tab hidden -> visible: poster swap paused while hidden, camera reconnect deferred until visible.
+  // 3c. A backdrop that throws is dropped; the poster keeps drawing.
+  const dropPage = await openPage(cdp, port, {
+    initScript: buildProbeScript(),
+    url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=5`,
+    viewport: { width: 1280, height: 800, dpr: 1 }
+  });
+  try {
+    await waitBooted(dropPage);
+    await waitFor(() => dropPage.evaluate('__probe.cameraComposites > 0'), { timeoutMs: 5000 });
+    const draws = await dropPage.evaluate(`(() => {
+      CanvasRenderingContext2D.prototype.getImageData = () => { throw new RangeError('Simulated out of memory'); };
+      return window.__debugMetrics.snapshot().draws;
+    })()`);
+    const kept = await waitFor(
+      () =>
+        dropPage.evaluate(`(() => {
+          const m = window.__debugMetrics.snapshot();
+          const warned = m.warnings.filter((w) => w.includes('Backdrop stopped')).length;
+          return warned && m.draws > ${draws} + 20 ? { warned, errors: m.errors } : null;
+        })()`),
+      { timeoutMs: 5000 }
+    );
+    check('backdrop-failure-keeps-poster', kept?.warned === 1 && filterRealErrors(kept.errors).length === 0, kept);
+  } finally {
+    await dropPage.close();
+  }
+
+  // 3d. Tab hidden -> visible: poster swap paused while hidden, camera reconnect deferred until visible.
   const visPage = await openPage(cdp, port, {
     initScript: buildProbeScript(),
     url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=99`,

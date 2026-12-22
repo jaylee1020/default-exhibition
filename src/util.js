@@ -28,10 +28,14 @@ export function shuffle(items) {
   return result;
 }
 
-/** CSS-pixel size of the visible viewport (excludes the mobile URL bar where supported). */
+/**
+ * CSS-pixel size of the visible viewport (excludes the mobile URL bar where supported). The
+ * visual viewport shrinks while the page is pinch-zoomed; `scale` undoes that.
+ */
 export function viewportSize() {
+  const { visualViewport } = window;
   return {
     width: window.innerWidth,
-    height: window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight
+    height: visualViewport ? Math.round(visualViewport.height * visualViewport.scale) : window.innerHeight
   };
 }

@@ -65,7 +65,7 @@ body {
   display: none;
 }
 
-/* The camera feed only drives hand tracking; the opaque poster canvas covers it. */
+/* The camera feed drives hand tracking and the backdrop; the opaque poster canvas covers it. */
 .camera,
 .poster {
   position: absolute;

@@ -1,6 +1,7 @@
 // DOM around the poster canvas: caption, splash screen and error screen.
 
 import { readableTextColor } from './palette.js';
+import { viewportSize } from './util.js';
 
 // Each message line is shown as a `>` prompt, like the documents on o5102o.com.
 const CAMERA_ERRORS = {
@@ -102,8 +103,7 @@ export function posterInsets() {
   caption.textContent = text;
   caption.hidden = wasHidden;
   caption.style.visibility = visibility;
-  const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-  return { top, bottom: Math.max(safeBottom, viewportHeight - rect.top) };
+  return { top, bottom: Math.max(safeBottom, viewportSize().height - rect.top) };
 }
 
 export function hideSplash() {
