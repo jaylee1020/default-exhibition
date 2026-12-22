@@ -291,12 +291,14 @@ async function boot(replay, telemetry) {
   } catch (error) {
     cameraFailed = true;
     stopLoop();
+    engine.setPaused(true);
     recognizerReady.then((recognizer) => recognizer?.close());
     console.error(error);
     showCameraError(error, () => {
       if (touchMode) return;
       touchMode = true;
       shell.classList.add('touch-mode');
+      engine.setPaused(false);
       engine.clearHands();
       engine.setBackdrop(createHangulBackdrop());
       startTouchInput(shell, (points) => {

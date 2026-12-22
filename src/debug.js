@@ -198,7 +198,8 @@ for (const proto of [WebGLRenderingContext.prototype, window.WebGL2RenderingCont
   if (!proto) continue;
   const drawArrays = proto.drawArrays;
   proto.drawArrays = function (...args) {
-    if (this.canvas?.classList?.contains('poster')) drawBreakdown.glDrawArrays++;
+    // The backdrop's quad is a second, constant-cost draw; count only the particles'.
+    if (this.canvas?.classList?.contains('poster') && args[0] === this.POINTS) drawBreakdown.glDrawArrays++;
     return drawArrays.apply(this, args);
   };
 }

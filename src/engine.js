@@ -135,11 +135,12 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
   let usePointerRepel = false;
   let backdrop = null;
   let timer = 0;
+  let paused = false;
 
   function show(nextVariation, nextParticles) {
     variation = nextVariation;
     particles = nextParticles;
-    backdrop?.setPoster(particles, variation.palette);
+    backdrop?.setPoster(variation.palette);
     const { text, palette, borderRadius } = variation;
     onPosterChange({ text, palette, borderRadius });
   }
@@ -152,7 +153,7 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
 
   function restartTimer() {
     clearInterval(timer);
-    timer = setInterval(morphToNewPoster, POSTER_INTERVAL);
+    if (!paused) timer = setInterval(morphToNewPoster, POSTER_INTERVAL);
   }
 
   /** Morphs the current particles into a fresh poster. */
@@ -184,7 +185,14 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
 
     /** Shows the next poster now and restarts the countdown. */
     next() {
+      if (paused) return;
       morphToNewPoster();
+      restartTimer();
+    },
+
+    /** Stops (or resumes) making posters, e.g. while the error screen covers them. */
+    setPaused(next) {
+      paused = next;
       restartTimer();
     },
 
@@ -206,11 +214,11 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
       backdrop?.setPointers(repellers);
     },
 
-    /** Paints `next` ({ canvas, version, resize, setPoster, setPointers, tick }) under the poster. */
+    /** Paints `next`, a backdrop from backdrop.js, under the poster. */
     setBackdrop(next) {
       backdrop = next;
       backdrop.resize(viewport);
-      backdrop.setPoster(particles, variation.palette);
+      backdrop.setPoster(variation.palette);
       clock.forceNext();
     },
 
@@ -226,7 +234,13 @@ export function createPosterEngine(canvas, size, onPosterChange, { getInsets = (
     update(timestamp) {
       if (!clock.shouldStep(timestamp)) return false; // canvas keeps the last frame
       stepParticles(particles, timestamp / 1000, repellers, usePointerRepel ? pointerRepelConfig(tier) : tier);
-      backdrop?.tick(timestamp, particles);
+      try {
+        backdrop?.tick(timestamp, particles);
+      } catch (error) {
+        // The backdrop is decoration: without it the poster still runs.
+        backdrop = null;
+        console.warn('Backdrop stopped:', error);
+      }
       return renderer.draw(particles, variation.particleRadius, background.next(variation.backgroundAlpha), backdrop);
     },
 
