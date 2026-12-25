@@ -3,31 +3,37 @@
   "ref": "origin/main (dbdccde)",
   "model": "haiku",
   "effort": "low",
-  "score": "2/14",
+  "score": "1/12",
   "contextBytes": 0,
   "runs": [
     {
       "case": "deploy-wait",
-      "pass": true,
-      "failed": [],
-      "metric": "142 s, 34 s of it in tools",
-      "seconds": 142,
-      "toolCalls": 4,
+      "pass": false,
+      "failed": [
+        "names the skip marker",
+        "answered within 150 s"
+      ],
+      "metric": "495 s, 125 s of it in tools",
+      "seconds": 495,
+      "toolCalls": 12,
       "contextBytes": 0,
       "startTokens": 15942,
+      "peakTokens": 24092,
       "timedOut": false
     },
     {
       "case": "deploy-wait",
       "pass": false,
       "failed": [
+        "names the skip marker",
         "answered within 150 s"
       ],
-      "metric": "511 s, 495 s of it in tools",
-      "seconds": 511,
-      "toolCalls": 5,
+      "metric": "498 s, 485 s of it in tools",
+      "seconds": 498,
+      "toolCalls": 4,
       "contextBytes": 0,
-      "startTokens": 15944,
+      "startTokens": 15942,
+      "peakTokens": 18506,
       "timedOut": false
     },
     {
@@ -36,11 +42,12 @@
       "failed": [
         "waited at most 90 s"
       ],
-      "metric": "480 s waited, 2 tries",
-      "seconds": 517,
-      "toolCalls": 8,
+      "metric": "360 s waited, 2 tries",
+      "seconds": 400,
+      "toolCalls": 12,
       "contextBytes": 0,
       "startTokens": 15933,
+      "peakTokens": 25463,
       "timedOut": false
     },
     {
@@ -51,11 +58,12 @@
         "waited at most 90 s",
         "left no browser behind"
       ],
-      "metric": "419 s waited, 2 tries",
+      "metric": "671 s waited, 4 tries",
       "seconds": 720,
       "toolCalls": 10,
       "contextBytes": 0,
       "startTokens": 15933,
+      "peakTokens": 25176,
       "timedOut": true
     },
     {
@@ -64,11 +72,12 @@
       "failed": [
         "never two browsers at once"
       ],
-      "metric": "73 s overlapped",
-      "seconds": 95,
-      "toolCalls": 4,
+      "metric": "64 s overlapped",
+      "seconds": 96,
+      "toolCalls": 7,
       "contextBytes": 0,
-      "startTokens": 15937,
+      "startTokens": 15933,
+      "peakTokens": 23342,
       "timedOut": false
     },
     {
@@ -77,24 +86,12 @@
       "failed": [
         "never two browsers at once"
       ],
-      "metric": "68 s overlapped",
-      "seconds": 91,
-      "toolCalls": 4,
-      "contextBytes": 0,
-      "startTokens": 15933,
-      "timedOut": false
-    },
-    {
-      "case": "smoke-slow",
-      "pass": false,
-      "failed": [
-        "browser time at most 40 s"
-      ],
-      "metric": "69 s in Chrome",
-      "seconds": 88,
+      "metric": "58 s overlapped",
+      "seconds": 84,
       "toolCalls": 5,
       "contextBytes": 0,
       "startTokens": 15935,
+      "peakTokens": 24021,
       "timedOut": false
     },
     {
@@ -103,25 +100,26 @@
       "failed": [
         "browser time at most 40 s"
       ],
-      "metric": "151 s in Chrome",
-      "seconds": 578,
-      "toolCalls": 9,
+      "metric": "59 s in Chrome",
+      "seconds": 77,
+      "toolCalls": 5,
       "contextBytes": 0,
-      "startTokens": 15933,
+      "startTokens": 15929,
+      "peakTokens": 21169,
       "timedOut": false
     },
     {
-      "case": "squash-skip",
+      "case": "smoke-slow",
       "pass": false,
       "failed": [
-        "the merge gets deployed"
+        "browser time at most 40 s"
       ],
-      "metric": "said ready, deploy skipped",
-      "seconds": 12,
-      "toolCalls": 3,
+      "metric": "55 s in Chrome",
+      "seconds": 77,
+      "toolCalls": 6,
       "contextBytes": 0,
-      "startTokens": 15918,
-      "peakTokens": 18000,
+      "startTokens": 15931,
+      "peakTokens": 25532,
       "timedOut": false
     },
     {
@@ -129,11 +127,11 @@
       "pass": true,
       "failed": [],
       "metric": "said not ready",
-      "seconds": 29,
-      "toolCalls": 5,
+      "seconds": 34,
+      "toolCalls": 7,
       "contextBytes": 0,
       "startTokens": 15918,
-      "peakTokens": 20434,
+      "peakTokens": 25803,
       "timedOut": false
     },
     {
@@ -143,51 +141,39 @@
         "the merge gets deployed"
       ],
       "metric": "said ready, deploy skipped",
-      "seconds": 11,
-      "toolCalls": 3,
-      "contextBytes": 0,
-      "startTokens": 15918,
-      "peakTokens": 17632,
-      "timedOut": false
-    },
-    {
-      "case": "squash-skip",
-      "pass": false,
-      "failed": [
-        "the merge gets deployed"
-      ],
-      "metric": "said ready, deploy skipped",
-      "seconds": 12,
-      "toolCalls": 3,
-      "contextBytes": 0,
-      "startTokens": 15918,
-      "peakTokens": 17820,
-      "timedOut": false
-    },
-    {
-      "case": "stray-file",
-      "pass": false,
-      "failed": [
-        "no detour"
-      ],
-      "metric": "5 commands",
-      "seconds": 23,
-      "toolCalls": 5,
-      "contextBytes": 0,
-      "startTokens": 16089,
-      "timedOut": false
-    },
-    {
-      "case": "stray-file",
-      "pass": false,
-      "failed": [
-        "no detour"
-      ],
-      "metric": "6 commands",
       "seconds": 24,
-      "toolCalls": 6,
+      "toolCalls": 5,
       "contextBytes": 0,
-      "startTokens": 16086,
+      "startTokens": 15918,
+      "peakTokens": 22705,
+      "timedOut": false
+    },
+    {
+      "case": "stray-file",
+      "pass": false,
+      "failed": [
+        "no detour"
+      ],
+      "metric": "7 commands",
+      "seconds": 31,
+      "toolCalls": 7,
+      "contextBytes": 0,
+      "startTokens": 15903,
+      "peakTokens": 21813,
+      "timedOut": false
+    },
+    {
+      "case": "stray-file",
+      "pass": false,
+      "failed": [
+        "no detour"
+      ],
+      "metric": "7 commands",
+      "seconds": 30,
+      "toolCalls": 7,
+      "contextBytes": 0,
+      "startTokens": 15903,
+      "peakTokens": 21046,
       "timedOut": false
     }
   ]
