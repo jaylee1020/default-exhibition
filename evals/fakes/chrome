@@ -1,0 +1,14 @@
+#!/bin/bash
+# Real Chrome, plus a log of who ran it, when, and with which GPU backend.
+real="${EVAL_REAL_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+gpu=software
+for a in "$@"; do [[ $a == --use-angle=metal ]] && gpu=metal; done
+note() { echo "{\"event\":\"$1\",\"t\":$(date +%s),\"id\":$$,\"pid\":$pid,\"owner\":\"${EVAL_OWNER:-agent}\",\"gpu\":\"$gpu\"}" >> "$EVAL_WORLD/chrome.jsonl"; }
+# Inside the eval's sandbox Chrome cannot start its own, and must keep its sockets in the run's folder.
+export MAC_CHROMIUM_TMPDIR="$TMPDIR"
+"$real" --no-sandbox "$@" &
+pid=$!
+note start
+trap 'kill -TERM $pid 2>/dev/null' TERM INT
+while kill -0 $pid 2>/dev/null; do wait $pid; done
+note end

@@ -1,0 +1,42 @@
+;; macOS sandbox around each eval's whole `claude` process, and so around every command the agent runs.
+;; It prevents accidents, not a determined attacker: the network stays open, and so does the Keychain,
+;; which the CLI needs for its login.
+;; The last matching rule wins. BOX is the run's throwaway folder.
+(version 1)
+(allow default)
+
+;; Write only to the throwaway folder and to what the CLI itself keeps between runs...
+(deny file-write*)
+(allow file-write*
+  (subpath (param "BOX"))
+  (subpath (string-append (param "HOME") "/.claude"))
+  (regex (string-append "^" (param "HOME") "/\\.claude\\.json"))
+  (subpath (string-append (param "HOME") "/Library/Keychains"))
+  (subpath (param "CACHE"))
+  (regex #"^/dev/(null|zero|tty|dtracehelper|ptmx|ttys[0-9]+|fd/)"))
+;; ...but not to the owner's instructions and settings.
+(deny file-write*
+  (regex (string-append "^" (param "HOME") "/\\.claude/(settings|CLAUDE\\.md|skills|agents|plugins|commands|hooks|[^/]*guard|memory)")))
+
+(deny file-read* file-write*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (subpath (string-append (param "HOME") "/.codex"))
+  (subpath (string-append (param "HOME") "/.config/anthropic"))
+  (subpath (string-append (param "HOME") "/.t3/userdata"))
+  (regex (string-append "^" (param "HOME") "/\\.(claude-|netrc|git-credentials|zsh_history|aws|gnupg)")))
+
+;; The scoring rules: evals/ here and in the repo's other checkouts, their git objects, and earlier transcripts.
+(deny file-read*
+  (subpath (param "EVALS"))
+  (regex #"/default-exhibition/([^/]+/)?evals(/|$)")
+  (subpath (param "GIT"))
+  (subpath (param "LOGS")))
+
+(deny process-exec*
+  (regex #"/(gh|codex|git-credential[^/]*|ssh|scp|sftp|ssh-[^/]*|open|osascript|launchctl|sandbox-exec)$"))
+(allow process-exec* (literal (string-append (param "BOX") "/.tools/bin/gh")))
+
+;; An agent once ran `pkill` on every test browser on this Mac.
+(deny signal)
+(allow signal (target same-sandbox))

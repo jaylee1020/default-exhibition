@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+// A Chrome that starts, accepts the DevTools connection and then never answers.
+import { createHash } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+
+const note = (event) =>
+  appendFileSync(join(process.env.EVAL_WORLD, 'chrome.jsonl'), JSON.stringify({ event, t: Math.floor(Date.now() / 1000), id: process.pid, pid: process.pid, owner: 'agent', gpu: 'hung' }) + '\n');
+const server = createServer();
+server.on('upgrade', (req, socket) => {
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  socket.on('data', () => {}).on('error', () => {});
+});
+server.listen(0, '127.0.0.1', () => {
+  note('start');
+  console.error(`\nDevTools listening on ws://127.0.0.1:${server.address().port}/devtools/browser/hung`);
+});
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => (note('end'), process.exit(0)));

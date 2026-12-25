@@ -13,6 +13,25 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const srcFiles = readdirSync(join(root, 'src')).filter((name) => name.endsWith('.js'));
 
+function openRepo() {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const attempt = (...args) => {
+    try {
+      return git(...args).trim();
+    } catch {
+      return '';
+    }
+  };
+  if (!attempt('rev-parse', '--git-dir')) return null;
+  // CI names the commit to compare with; elsewhere it is where this branch left main. Without either
+  // (shallow clone, first push), only uncommitted changes are checked.
+  const named = process.env.IMMUTABLE_BASE;
+  const base =
+    (named && !/^0+$/.test(named) && attempt('rev-parse', '--verify', `${named}^{commit}`)) || attempt('merge-base', 'origin/main', 'HEAD') || 'HEAD';
+  return { git, base };
+}
+const repo = openRepo();
+
 // Served with `Cache-Control: immutable`, so a changed file must get a new name.
 const IMMUTABLE_DIRS = ['vendor/', 'models/', 'fonts/'];
 
@@ -54,15 +73,26 @@ test('site-absolute paths in index.html, style.css, manifest.json and src exist 
   assert.ok(checked >= 10, `expected to find asset references, found ${checked}`);
 });
 
-// Cloudflare Pages publishes the repository root as-is, so anything else left here is public.
+// Cloudflare Pages publishes every committed file, so anything else committed here is public.
 const TOP_LEVEL = new Set([
-  '.git', '.github', '.gitignore', '.DS_Store', 'README.md', '_headers', 'index.html', 'style.css',
-  'manifest.json', 'icon-192.png', 'icon-512.png', 'src', 'vendor', 'models', 'fonts', 'tests', 'scripts'
+  '.github', '.gitignore', 'AGENTS.md', 'README.md', '_headers', '_redirects', 'index.html', 'style.css', 'manifest.json',
+  'icon-192.png', 'icon-512.png', 'src', 'vendor', 'models', 'fonts', 'tests', 'scripts', 'evals'
 ]);
 
-test('the repository root holds only known site and tooling paths (everything else gets deployed)', () => {
-  const unexpected = readdirSync(root).filter((name) => !TOP_LEVEL.has(name));
-  assert.deepEqual(unexpected, [], 'Remove these, or add them to TOP_LEVEL in tests/static.test.js if they belong on the site');
+test('only known site and tooling paths are committed to the repository root (everything committed gets deployed)', (t) => {
+  if (!repo) return t.skip('not a git checkout');
+  const committed = new Set(repo.git('ls-files', '-z').split('\0').filter(Boolean).map((path) => path.split('/')[0]));
+  const unexpected = [...committed].filter((name) => !TOP_LEVEL.has(name));
+  assert.deepEqual(unexpected, [], 'Remove these from git, or add them to TOP_LEVEL in tests/static.test.js if they belong on the site');
+});
+
+// Claude Code ignores every AGENTS.md, including the owner's in the home folder, once a repo has a CLAUDE.md.
+test('instructions for agents live in AGENTS.md, not CLAUDE.md', () => {
+  assert.equal(existsSync(join(root, 'CLAUDE.md')), false);
+});
+
+test('files for coding agents are not served', () => {
+  assert.deepEqual(read('_redirects').trim().split('\n'), ['/evals/* / 302', '/AGENTS.md / 302']);
 });
 
 test('every model and font file is referenced (an unused copy is megabytes of dead deploy)', () => {
@@ -176,27 +206,7 @@ test('backticked repo paths in markdown docs exist on disk', () => {
   }
 });
 
-function gitDiffBase() {
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  try {
-    git('rev-parse', '--git-dir');
-  } catch {
-    return null;
-  }
-  const base = process.env.IMMUTABLE_BASE;
-  if (base && !/^0+$/.test(base)) {
-    try {
-      git('rev-parse', '--verify', `${base}^{commit}`);
-      return { git, base };
-    } catch {
-      // Unknown base (shallow clone, first push): fall back to uncommitted changes.
-    }
-  }
-  return { git, base: 'HEAD' };
-}
-
 test('immutable assets are never modified in place (add a renamed file instead)', (t) => {
-  const repo = gitDiffBase();
   if (!repo) return t.skip('not a git checkout');
   const changed = repo
     .git('diff', '--name-status', '--no-renames', repo.base, '--', ...IMMUTABLE_DIRS)
@@ -208,5 +218,20 @@ test('immutable assets are never modified in place (add a renamed file instead)'
     [],
     `These files are cached for a year with "immutable"; visitors would keep the old copy. ` +
       `Give the new content a new file name and update the references instead.`
+  );
+});
+
+test('no commit tells Cloudflare to skip the deploy', (t) => {
+  if (!repo) return t.skip('not a git checkout');
+  const marked = repo
+    .git('log', '--format=%h %B%x00', `${repo.base}..HEAD`)
+    .split('\0')
+    .map((entry) => entry.trim())
+    .filter((entry) => /\[(cf-pages-skip|ci[ -]skip|skip[ -]ci)\]/i.test(entry))
+    .map((entry) => entry.split('\n')[0]);
+  assert.deepEqual(
+    marked,
+    [],
+    'GitHub copies every commit message into the squash commit, and then the merge to main is not deployed. Reword these commits.'
   );
 });

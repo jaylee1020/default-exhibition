@@ -6,7 +6,7 @@
 // unattended camera and hand-tracking recovery, 60Hz/120Hz step pacing, non-solid rendering,
 // and pixel delta on repulsion & poster swaps.
 //
-//   node scripts/browser-e2e.mjs [--only <suite>] [--gpu swiftshader|metal] [--chrome /path] [--json]
+//   node scripts/browser-e2e.mjs [--only <suite>] [--gpu metal|swiftshader] [--chrome /path] [--json]
 
 import {
   analyzeImage,
@@ -14,16 +14,30 @@ import {
   buildProbeScript,
   compareImages,
   connectCDP,
+  DEFAULT_GPU,
   launchChrome,
   openPage,
+  readOptions,
   serveStatic,
   sleep
 } from './cdp.mjs';
 
-const args = process.argv.slice(2);
-const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const only = option('--only');
-const asJson = args.includes('--json');
+const SUITES = {
+  'replay-full': suiteReplayFull,
+  'victory-cooldown': suiteVictoryCooldown,
+  'camera-visibility': suiteCameraAndVisibility,
+  'webgl-invariants': suiteWebGLInvariants,
+  'canvas2d-fallback': suiteCanvas2DFallback,
+  'step-pacing': suiteStepPacing,
+  'prod-default': suiteProdZeroOverhead,
+  'touch-fallback': suiteTouchFallback,
+  'auto-recovery': suiteAutoRecovery
+};
+const options = readOptions(
+  { only: { type: 'string' }, gpu: { type: 'string', default: DEFAULT_GPU }, chrome: { type: 'string' }, json: { type: 'boolean' } },
+  { only: Object.keys(SUITES) }
+);
+const asJson = options.json;
 
 async function waitFor(fn, { timeoutMs = 15000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -1004,37 +1018,19 @@ async function suiteAutoRecovery(cdp, port, checks) {
 }
 
 async function main() {
-  const watchdog = setTimeout(() => {
-    console.error('browser-e2e did not finish within 10 minutes');
-    process.exit(3);
-  }, 600000);
-  watchdog.unref();
-
   const { requests, port, close: closeServer } = await serveStatic();
-  const gpu = option('--gpu') ?? 'swiftshader';
+  const { gpu } = options;
   let chrome = null;
   let cdp = null;
   const checks = [];
 
-  const suites = [
-    ['replay-full', () => suiteReplayFull(cdp, port, checks)],
-    ['victory-cooldown', () => suiteVictoryCooldown(cdp, port, checks)],
-    ['camera-visibility', () => suiteCameraAndVisibility(cdp, port, checks)],
-    ['webgl-invariants', () => suiteWebGLInvariants(cdp, port, checks)],
-    ['canvas2d-fallback', () => suiteCanvas2DFallback(cdp, port, checks)],
-    ['step-pacing', () => suiteStepPacing(cdp, port, checks)],
-    ['prod-default', () => suiteProdZeroOverhead(cdp, port, checks, requests)],
-    ['touch-fallback', () => suiteTouchFallback(cdp, port, checks)],
-    ['auto-recovery', () => suiteAutoRecovery(cdp, port, checks)]
-  ];
-
   try {
-    chrome = await launchChrome({ chromePath: option('--chrome'), gpu });
+    chrome = await launchChrome({ chromePath: options.chrome, gpu });
     cdp = await connectCDP(chrome.wsUrl);
-    for (const [name, fn] of suites) {
-      if (only && only !== name) continue;
+    for (const [name, suite] of Object.entries(SUITES)) {
+      if (options.only && options.only !== name) continue;
       try {
-        await fn();
+        await suite(cdp, port, checks, requests);
       } catch (error) {
         checks.push({ id: `${name}:completes`, pass: false, detail: String(error.message ?? error) });
       }
@@ -1042,8 +1038,7 @@ async function main() {
     const missing = [...new Set(requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path))];
     checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
   } finally {
-    await cdp?.send('Browser.close').catch(() => {});
-    cdp?.close();
+    await cdp?.close();
     await chrome?.close();
     closeServer();
   }
@@ -1052,7 +1047,7 @@ async function main() {
   if (asJson) {
     console.log(JSON.stringify({ gpu, pass: failed.length === 0, checks }, null, 2));
   } else {
-    for (const c of checks) console.log(`${c.pass ? 'ok  ' : 'FAIL'} ${c.id}${c.pass ? '' : `  ${JSON.stringify(c.detail)}`}`);
+    for (const c of failed) console.log(`FAIL ${c.id}  ${JSON.stringify(c.detail)}`);
     console.log(failed.length ? `${failed.length} of ${checks.length} checks failed` : `all ${checks.length} checks passed`);
   }
   process.exitCode = failed.length ? 1 : 0;
