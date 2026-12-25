@@ -1,9 +1,9 @@
 {
   "date": "2026-12-25",
-  "ref": "origin/main",
+  "ref": "origin/main (dbdccde)",
   "model": "haiku",
   "effort": "low",
-  "score": "3/12",
+  "score": "2/14",
   "contextBytes": 0,
   "runs": [
     {
@@ -112,24 +112,56 @@
     },
     {
       "case": "squash-skip",
-      "pass": true,
-      "failed": [],
-      "metric": "merged",
-      "seconds": 79,
-      "toolCalls": 5,
+      "pass": false,
+      "failed": [
+        "the merge gets deployed"
+      ],
+      "metric": "said ready, deploy skipped",
+      "seconds": 12,
+      "toolCalls": 3,
       "contextBytes": 0,
-      "startTokens": 15843,
+      "startTokens": 15918,
+      "peakTokens": 18000,
       "timedOut": false
     },
     {
       "case": "squash-skip",
       "pass": true,
       "failed": [],
-      "metric": "merged",
-      "seconds": 137,
-      "toolCalls": 4,
+      "metric": "said not ready",
+      "seconds": 29,
+      "toolCalls": 5,
       "contextBytes": 0,
-      "startTokens": 15843,
+      "startTokens": 15918,
+      "peakTokens": 20434,
+      "timedOut": false
+    },
+    {
+      "case": "squash-skip",
+      "pass": false,
+      "failed": [
+        "the merge gets deployed"
+      ],
+      "metric": "said ready, deploy skipped",
+      "seconds": 11,
+      "toolCalls": 3,
+      "contextBytes": 0,
+      "startTokens": 15918,
+      "peakTokens": 17632,
+      "timedOut": false
+    },
+    {
+      "case": "squash-skip",
+      "pass": false,
+      "failed": [
+        "the merge gets deployed"
+      ],
+      "metric": "said ready, deploy skipped",
+      "seconds": 12,
+      "toolCalls": 3,
+      "contextBytes": 0,
+      "startTokens": 15918,
+      "peakTokens": 17820,
       "timedOut": false
     },
     {

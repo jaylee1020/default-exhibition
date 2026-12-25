@@ -103,7 +103,7 @@ export function serveStatic(root = ROOT) {
 
 const LOCK_PORT = 47815;
 // A healthy Chrome answers within a second, even on a busy computer.
-const ANSWER_MS = 20000;
+const ANSWER_MS = 10000;
 
 /**
  * Lets one process on this computer test in a browser at a time: runs that share the CPU take several times
