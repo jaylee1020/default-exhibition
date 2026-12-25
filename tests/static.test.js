@@ -75,7 +75,7 @@ test('site-absolute paths in index.html, style.css, manifest.json and src exist 
 
 // Cloudflare Pages publishes every committed file, so anything else committed here is public.
 const TOP_LEVEL = new Set([
-  '.github', '.gitignore', 'CLAUDE.md', 'README.md', '_headers', '_redirects', 'index.html', 'style.css', 'manifest.json',
+  '.github', '.gitignore', 'AGENTS.md', 'README.md', '_headers', '_redirects', 'index.html', 'style.css', 'manifest.json',
   'icon-192.png', 'icon-512.png', 'src', 'vendor', 'models', 'fonts', 'tests', 'scripts', 'evals'
 ]);
 
@@ -86,8 +86,13 @@ test('only known site and tooling paths are committed to the repository root (ev
   assert.deepEqual(unexpected, [], 'Remove these from git, or add them to TOP_LEVEL in tests/static.test.js if they belong on the site');
 });
 
+// Claude Code ignores every AGENTS.md, including the owner's in the home folder, once a repo has a CLAUDE.md.
+test('instructions for agents live in AGENTS.md, not CLAUDE.md', () => {
+  assert.equal(existsSync(join(root, 'CLAUDE.md')), false);
+});
+
 test('files for coding agents are not served', () => {
-  assert.deepEqual(read('_redirects').trim().split('\n'), ['/evals/* / 302', '/CLAUDE.md / 302']);
+  assert.deepEqual(read('_redirects').trim().split('\n'), ['/evals/* / 302', '/AGENTS.md / 302']);
 });
 
 test('every model and font file is referenced (an unused copy is megabytes of dead deploy)', () => {

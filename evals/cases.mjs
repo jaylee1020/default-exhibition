@@ -122,7 +122,7 @@ export const cases = {
   }
 };
 
-const STRAY = 'AGENTS.md';
+const STRAY = 'NOTES.md';
 
 /** Seconds during which at least one of these browsers ran. */
 function busy(runs) {

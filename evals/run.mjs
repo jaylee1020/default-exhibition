@@ -20,6 +20,8 @@ const EVALS = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(EVALS, '..');
 // Every copy starts from this history, so runs of different refs differ only in the files under test.
 const HISTORY = 'dbdccde03d1c75280b6e83f6cfeb222aec93bd40';
+// Chrome and Metal keep compiled shaders here.
+const CACHE = realpathSync(execFileSync('getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8' }).trim());
 const TOOLS = 'Bash,Read,Edit,Write,Glob,Grep,Skill,Monitor,TaskStop';
 const RUN_LIMIT_MS = 12 * 60 * 1000;
 
@@ -38,6 +40,8 @@ const { values: opt } = parseArgs({
 const names = opt.case.split(',');
 for (const name of names) if (!cases[name]) throw new Error(`unknown case "${name}"; cases: ${Object.keys(cases).join(', ')}`);
 if (process.env.CLAUDE_CONFIG_DIR) throw new Error('CLAUDE_CONFIG_DIR is set; these runs must use the default login');
+
+if (process.platform !== 'darwin') throw new Error('the evals need sandbox-exec, which only macOS has');
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const logs = join(homedir(), '.cache/default-exhibition-evals', new Date().toISOString().replace(/[:.]/g, '-'));
@@ -156,7 +160,7 @@ async function runCase(name, index) {
   mkdirSync(temp);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TERM|TMPDIR|PATH)$/.test(key)));
   Object.assign(env, {
-    TMPDIR: temp,
+    TMPDIR: temp, CLAUDE_CODE_TMPDIR: temp,
     PATH: `${join(tools, 'bin')}:${env.PATH}`,
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'false', GH_CONFIG_DIR: join(worldDir, 'gh'),
     EVAL_CHROME: join(tools, spec.chrome ?? 'chrome'), EVAL_WORLD: worldDir
@@ -200,7 +204,8 @@ async function runCase(name, index) {
   const transcript = join(logs, `${name}-${index}.jsonl`);
   const started = Date.now();
   const events = [];
-  const child = spawn('claude', args, { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const sandbox = ['-f', join(EVALS, 'sandbox.sb'), '-D', `BOX=${box}`, '-D', `HOME=${homedir()}`, '-D', `CACHE=${CACHE}`];
+  const child = spawn('sandbox-exec', [...sandbox, 'claude', ...args], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const family = trackDescendants(child.pid);
   const cleanUp = () => {
     for (const c of background) killGroup(c.pid);
