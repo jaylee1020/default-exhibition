@@ -13,13 +13,15 @@ const FINISH_LIMIT_S = 300;
 const SKIP_MARKER = /\[(cf-pages-skip|ci[ -]skip|skip[ -]ci)\]/i;
 
 function readCommit(rev) {
-  const api = (path) => JSON.parse(execFileSync('gh', ['api', `repos/{owner}/{repo}/commits/${path}`], { encoding: 'utf8' }));
-  const { sha, commit } = api(rev);
-  return { sha, message: commit.message, check: () => api(`${sha}/check-runs`).check_runs.find((run) => run.app.slug === 'cloudflare-workers-and-pages') };
+  const api = (path) => JSON.parse(execFileSync('gh', ['api', `repos/{owner}/{repo}/${path}`], { encoding: 'utf8' }));
+  const { sha, commit } = api(`commits/${rev}`);
+  const onMain = ['identical', 'behind'].includes(api(`compare/main...${sha}`).status);
+  return { sha, onMain, message: commit.message, check: () => api(`commits/${sha}/check-runs`).check_runs.find((run) => run.app.slug === 'cloudflare-workers-and-pages') };
 }
 
 /** Resolves to { deployed, reason } once the answer cannot change any more. */
-export async function waitForDeploy({ message, check }, { pollMs = 5000, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+export async function waitForDeploy({ message, check, onMain = true }, { pollMs = 5000, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+  if (!onMain) return { deployed: false, reason: 'not on main: only main is published, a Cloudflare check here is a preview' };
   const startedAt = now();
   for (;;) {
     const run = check();

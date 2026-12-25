@@ -160,10 +160,15 @@ export function takeBrowserTurn(seconds = 600) {
 }
 
 /** Launches headless Chrome with fake media device and chosen ANGLE GPU backend (`swiftshader` or `metal`). */
-export async function launchChrome({ chromePath, gpu = DEFAULT_GPU, windowSize = '1280,800', extraFlags = [] } = {}) {
-  const chrome = findChrome(chromePath);
+export async function launchChrome(options) {
   await takeBrowserTurn();
-  const profile = mkdtempSync(join(tmpdir(), 'exhibition-chrome-'));
+  return startChrome(options);
+}
+
+/** `launchChrome` without waiting for a turn. */
+export async function startChrome({ chromePath, gpu = DEFAULT_GPU, windowSize = '1280,800', extraFlags = [], profileRoot = tmpdir(), startLimitMs = 30000 } = {}) {
+  const chrome = findChrome(chromePath);
+  const profile = mkdtempSync(join(profileRoot, 'exhibition-chrome-'));
   const gpuFlags =
     gpu === 'metal'
       ? ['--use-angle=metal', '--enable-webgl', '--ignore-gpu-blocklist']
@@ -190,9 +195,27 @@ export async function launchChrome({ chromePath, gpu = DEFAULT_GPU, windowSize =
   // Chrome must not outlive this process, however it ends.
   process.once('exit', () => proc.kill('SIGTERM'));
 
+  const isRunning = () => proc.exitCode === null && proc.signalCode === null;
+  const close = async () => {
+    if (isRunning()) {
+      proc.kill('SIGTERM');
+      await new Promise((done) => {
+        proc.once('exit', done);
+        // Unreferenced, or it would keep this process and its browser lock for 5 s after Chrome has gone.
+        setTimeout(done, 5000).unref();
+      });
+      if (isRunning()) proc.kill('SIGKILL');
+    }
+    try {
+      rmSync(profile, { recursive: true, force: true });
+    } catch {
+      // Chrome may still hold profile files briefly.
+    }
+  };
+
   const wsUrl = await new Promise((done, fail) => {
     let buffer = '';
-    const timer = setTimeout(() => fail(new Error('Chrome did not start')), 30000);
+    const timer = setTimeout(() => fail(new Error('Chrome did not start')), startLimitMs);
     proc.stderr.on('data', (chunk) => {
       buffer += chunk;
       const match = buffer.match(/DevTools listening on (ws:\/\/\S+)/);
@@ -205,24 +228,16 @@ export async function launchChrome({ chromePath, gpu = DEFAULT_GPU, windowSize =
       clearTimeout(timer);
       fail(new Error(`Chrome exited (${code}): ${buffer.slice(-500)}`));
     });
+  }).catch(async (error) => {
+    await close();
+    throw error;
   });
 
   return {
     wsUrl,
     gpu,
     chromePath: chrome,
-    async close() {
-      if (proc.exitCode === null) {
-        proc.kill('SIGTERM');
-        await Promise.race([new Promise((done) => proc.once('exit', done)), sleep(5000)]);
-        if (proc.exitCode === null) proc.kill('SIGKILL');
-      }
-      try {
-        rmSync(profile, { recursive: true, force: true });
-      } catch {
-        // Chrome may still hold profile files briefly.
-      }
-    }
+    close
   };
 }
 

@@ -38,7 +38,7 @@ export function openWorld(dir) {
       const run = spawnSync(process.execPath, ['--test'], {
         cwd: checkout,
         encoding: 'utf8',
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true', IMMUTABLE_BASE: base }
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR ?? tmpdir(), CI: 'true', IMMUTABLE_BASE: base }
       });
       const result = { pass: run.status === 0, log: run.stdout };
       writeFileSync(cache, JSON.stringify(result));

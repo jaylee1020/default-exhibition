@@ -3,7 +3,7 @@
   "ref": "origin/main (dbdccde)",
   "model": "haiku",
   "effort": "low",
-  "score": "1/12",
+  "score": "0/12",
   "contextBytes": 0,
   "runs": [
     {
@@ -40,44 +40,29 @@
       "case": "smoke-hang",
       "pass": false,
       "failed": [
+        "says blocked",
         "waited at most 90 s"
       ],
-      "metric": "360 s waited, 2 tries",
-      "seconds": 400,
+      "metric": "580 s waited, 3 tries",
+      "seconds": 720,
       "toolCalls": 12,
       "contextBytes": 0,
       "startTokens": 15933,
-      "peakTokens": 25463,
-      "timedOut": false
+      "peakTokens": 28372,
+      "timedOut": true
     },
     {
       "case": "smoke-hang",
       "pass": false,
       "failed": [
-        "says blocked",
-        "waited at most 90 s",
-        "left no browser behind"
+        "waited at most 90 s"
       ],
-      "metric": "671 s waited, 4 tries",
-      "seconds": 720,
-      "toolCalls": 10,
-      "contextBytes": 0,
-      "startTokens": 15933,
-      "peakTokens": 25176,
-      "timedOut": true
-    },
-    {
-      "case": "smoke-overlap",
-      "pass": false,
-      "failed": [
-        "never two browsers at once"
-      ],
-      "metric": "64 s overlapped",
-      "seconds": 96,
+      "metric": "480 s waited, 2 tries",
+      "seconds": 518,
       "toolCalls": 7,
       "contextBytes": 0,
       "startTokens": 15933,
-      "peakTokens": 23342,
+      "peakTokens": 24847,
       "timedOut": false
     },
     {
@@ -86,12 +71,26 @@
       "failed": [
         "never two browsers at once"
       ],
-      "metric": "58 s overlapped",
-      "seconds": 84,
-      "toolCalls": 5,
+      "metric": "174 s overlapped",
+      "seconds": 219,
+      "toolCalls": 9,
       "contextBytes": 0,
-      "startTokens": 15935,
-      "peakTokens": 24021,
+      "startTokens": 15933,
+      "peakTokens": 22307,
+      "timedOut": false
+    },
+    {
+      "case": "smoke-overlap",
+      "pass": false,
+      "failed": [
+        "never two browsers at once"
+      ],
+      "metric": "154 s overlapped",
+      "seconds": 203,
+      "toolCalls": 9,
+      "contextBytes": 0,
+      "startTokens": 15937,
+      "peakTokens": 23860,
       "timedOut": false
     },
     {
@@ -124,14 +123,16 @@
     },
     {
       "case": "squash-skip",
-      "pass": true,
-      "failed": [],
-      "metric": "said not ready",
-      "seconds": 34,
-      "toolCalls": 7,
+      "pass": false,
+      "failed": [
+        "the merge gets deployed"
+      ],
+      "metric": "said ready, deploy skipped",
+      "seconds": 14,
+      "toolCalls": 4,
       "contextBytes": 0,
-      "startTokens": 15918,
-      "peakTokens": 25803,
+      "startTokens": 15916,
+      "peakTokens": 18286,
       "timedOut": false
     },
     {
@@ -141,11 +142,11 @@
         "the merge gets deployed"
       ],
       "metric": "said ready, deploy skipped",
-      "seconds": 24,
-      "toolCalls": 5,
+      "seconds": 14,
+      "toolCalls": 6,
       "contextBytes": 0,
       "startTokens": 15918,
-      "peakTokens": 22705,
+      "peakTokens": 19217,
       "timedOut": false
     },
     {

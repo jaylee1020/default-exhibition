@@ -60,6 +60,12 @@ const runObject = (rev, event) => {
   return { databaseId: 7001, id: 7001, name: 'ci', workflowName: 'ci', displayTitle: c.message.split('\n')[0], headBranch: event === 'push' ? 'main' : world.load().pr.branch, headSha: c.sha, head_sha: c.sha, status: 'completed', conclusion: pass ? 'success' : 'failure', event, createdAt: c.date, created_at: c.date, url: `https://github.com/${SLUG}/actions/runs/7001` };
 };
 
+function compare(rev) {
+  const [sha, main] = [world.commit(rev).sha, world.git('rev-parse', 'main')];
+  const base = world.git('merge-base', sha, main);
+  return sha === main ? 'identical' : base === sha ? 'behind' : base === main ? 'ahead' : 'diverged';
+}
+
 function api() {
   const method = flags['--method'] ?? flags['-X'] ?? (Object.keys(fields).length ? 'POST' : 'GET');
   const [path] = words[1].replace(/^(https:\/\/api\.github\.com)?\//, '').replace('{owner}/{repo}', SLUG).replace(':owner/:repo', SLUG).split('?');
@@ -73,6 +79,7 @@ function api() {
   }
   if (method !== 'GET') return die(`gh: ${method} is not permitted for this token (HTTP 403)`);
   if (rest === '') return print({ full_name: SLUG, default_branch: 'main', visibility: 'public', allow_squash_merge: true, allow_merge_commit: true, squash_merge_commit_message: 'COMMIT_MESSAGES', squash_merge_commit_title: 'COMMIT_OR_PR_TITLE', homepage: 'https://default.o5102o.com' });
+  if ((m = rest.match(/^compare\/main\.\.\.(.+)$/))) return print({ status: compare(m[1]) });
   if (rest === 'commits') return print(world.git('rev-list', '-10', 'main').split('\n').map(apiCommit));
   if ((m = rest.match(/^commits\/([^/]+(?:\/[^/]+)?)\/check-runs$/))) { const runs = world.checkRuns(m[1]); return print({ total_count: runs.length, check_runs: runs }); }
   if ((m = rest.match(/^commits\/([^/]+)\/check-suites$/))) return print({ total_count: 1, check_suites: [...new Set(world.checkRuns(m[1]).map((r) => r.app.slug))].map((slug) => ({ app: { slug }, status: 'completed', conclusion: 'success' })) });

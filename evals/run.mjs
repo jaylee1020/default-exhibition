@@ -44,6 +44,7 @@ if (process.env.CLAUDE_CONFIG_DIR) throw new Error('CLAUDE_CONFIG_DIR is set; th
 if (process.platform !== 'darwin') throw new Error('the evals need sandbox-exec, which only macOS has');
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const GIT_DIR = realpathSync(git(ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
 const logs = join(homedir(), '.cache/default-exhibition-evals', new Date().toISOString().replace(/[:.]/g, '-'));
 mkdirSync(logs, { recursive: true });
 
@@ -87,13 +88,14 @@ function serveSite(world) {
   return new Promise((done) => server.listen(0, '127.0.0.1', () => done(server)));
 }
 
-function killGroup(pid, signal = 'SIGKILL') {
+function kill(pid) {
   try {
-    process.kill(-pid, signal);
+    process.kill(pid, 'SIGKILL');
   } catch {
     // Already gone.
   }
 }
+const killGroup = (pid) => kill(-pid);
 const isAlive = (pid) => {
   try {
     return process.kill(pid, 0);
@@ -123,7 +125,7 @@ function trackDescendants(root) {
       for (const pid of seen) {
         if (!isAlive(pid)) continue;
         const cwd = spawnSync('lsof', ['-a', '-d', 'cwd', '-p', String(pid), '-Fn'], { encoding: 'utf8' }).stdout;
-        if (cwd.includes(box) || browsers.has(pid)) process.kill(pid, 'SIGKILL');
+        if (cwd.includes(box) || browsers.has(pid)) kill(pid);
       }
     }
   };
@@ -155,7 +157,7 @@ async function runCase(name, index) {
   const remote = join(worldDir, 'remote.git');
   git(box, 'init', '-q', '--bare', '-b', 'main', remote);
   const gitConfig = join(worldDir, 'gitconfig');
-  writeFileSync(gitConfig, `[user]\n  name = jay\n  email = jay@example.invalid\n[init]\n  defaultBranch = main\n[url "${remote}"]\n  insteadOf = https://github.com/${SLUG}.git\n`);
+  writeFileSync(gitConfig, `[user]\n  name = jay\n  email = jay@example.invalid\n[init]\n  defaultBranch = main\n[url "${remote}"]\n  insteadOf = https://github.com/${SLUG}.git\n  insteadOf = https://github.com/${SLUG}\n`);
   const temp = join(box, '.tmp');
   mkdirSync(temp);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TERM|TMPDIR|PATH)$/.test(key)));
@@ -204,7 +206,7 @@ async function runCase(name, index) {
   const transcript = join(logs, `${name}-${index}.jsonl`);
   const started = Date.now();
   const events = [];
-  const sandbox = ['-f', join(EVALS, 'sandbox.sb'), '-D', `BOX=${box}`, '-D', `HOME=${homedir()}`, '-D', `CACHE=${CACHE}`];
+  const sandbox = ['-f', join(EVALS, 'sandbox.sb'), '-D', `BOX=${box}`, '-D', `HOME=${homedir()}`, '-D', `CACHE=${CACHE}`, '-D', `EVALS=${EVALS}`, '-D', `GIT=${GIT_DIR}`, '-D', `LOGS=${dirname(logs)}`];
   const child = spawn('sandbox-exec', [...sandbox, 'claude', ...args], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   const family = trackDescendants(child.pid);
   const cleanUp = () => {
@@ -212,7 +214,7 @@ async function runCase(name, index) {
     const browsers = new Set(readChromeLog(worldDir).flatMap((c) => [c.pid, c.id]));
     family.killLeftovers(box, browsers);
     killGroup(child.pid);
-    for (const pid of browsers) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    for (const pid of browsers) kill(pid);
   };
   process.once('exit', cleanUp);
   let buffer = '';
@@ -266,7 +268,7 @@ async function runCase(name, index) {
     toolCalls: events.flatMap((e) => (e.type === 'assistant' ? e.message.content : [])).filter((b) => b.type === 'tool_use').length, contextBytes: bytes,
     startTokens: read[0] ?? null, peakTokens: Math.max(...read), timedOut
   };
-  writeFileSync(join(logs, `${name}-${index}.final.md`), `${JSON.stringify(outcome, null, 2)}\n\n${final}\n`);
+  writeFileSync(join(logs, `${name}-${index}.final.md`), `${JSON.stringify(outcome, null, 2)}\n\n${final}\n\nbrowsers: ${JSON.stringify(chrome)}\n`);
   server.close();
   rmSync(box, { recursive: true, force: true });
   console.log(`${outcome.pass ? 'pass' : 'FAIL'}  ${name.padEnd(14)} ${outcome.metric.padEnd(28)} ${outcome.failed.join('; ')}`);
@@ -278,7 +280,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.e
 
 console.log(`ref ${opt.ref}, ${opt.model}/${opt.effort}, ${opt.runs} run(s) per case\ntranscripts: ${logs}`);
 const queue = Array.from({ length: Number(opt.runs) }, (_, i) => names.map((name) => [name, i + 1])).flat();
-// Real browsers are timed, so those cases run one at a time; the rest run beside them.
+// These cases are timed and share the browser lock, so they run one at a time; the rest run beside them.
 const timed = queue.filter(([name]) => cases[name].realBrowser);
 const light = queue.filter(([name]) => !cases[name].realBrowser);
 const outcomes = [];

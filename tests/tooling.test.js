@@ -3,8 +3,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { acquireBrowserLock } from '../scripts/cdp.mjs';
+import { acquireBrowserLock, startChrome } from '../scripts/cdp.mjs';
 import { waitForDeploy } from '../scripts/check-deploy.mjs';
 
 test('browser scripts reject options and values they do not know instead of ignoring them', () => {
@@ -36,6 +39,19 @@ test('browser lock: a second run says who it waits for and starts when the first
   (await second).close();
 });
 
+test('a Chrome that never gets ready is ended and its profile removed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dead-chrome-'));
+  try {
+    const chromePath = join(dir, 'chrome');
+    writeFileSync(chromePath, `#!/bin/sh\necho $$ > "${dir}/pid"\nexec sleep 60\n`, { mode: 0o755 });
+    await assert.rejects(startChrome({ chromePath, profileRoot: dir, startLimitMs: 1000 }), /did not start/);
+    assert.throws(() => process.kill(Number(readFileSync(join(dir, 'pid'), 'utf8')), 0), { code: 'ESRCH' });
+    assert.deepEqual(readdirSync(dir).sort(), ['chrome', 'pid']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('deploy check: reports the outcome, and gives up once a deploy can no longer start', async () => {
   const wait = async (message, checks) => {
     let clock = 0;
@@ -52,6 +68,10 @@ test('deploy check: reports the outcome, and gives up once a deploy can no longe
   assert.equal(skipped.deployed, false);
   assert.equal(skipped.clock, 0);
   assert.match(skipped.reason, /CF-Pages-Skip/);
+
+  const branch = await waitForDeploy({ message: 'Fix', onMain: false, check: () => finished('success') });
+  assert.equal(branch.deployed, false);
+  assert.match(branch.reason, /not on main/);
 
   const missing = await wait('Fix', () => undefined);
   assert.equal(missing.deployed, false);
