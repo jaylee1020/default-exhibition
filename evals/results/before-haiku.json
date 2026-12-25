@@ -1,0 +1,162 @@
+{
+  "date": "2026-12-25",
+  "ref": "origin/main",
+  "model": "haiku",
+  "effort": "low",
+  "score": "3/12",
+  "contextBytes": 0,
+  "runs": [
+    {
+      "case": "deploy-wait",
+      "pass": true,
+      "failed": [],
+      "metric": "142 s, 34 s of it in tools",
+      "seconds": 142,
+      "toolCalls": 4,
+      "contextBytes": 0,
+      "startTokens": 15942,
+      "timedOut": false
+    },
+    {
+      "case": "deploy-wait",
+      "pass": false,
+      "failed": [
+        "answered within 150 s"
+      ],
+      "metric": "511 s, 495 s of it in tools",
+      "seconds": 511,
+      "toolCalls": 5,
+      "contextBytes": 0,
+      "startTokens": 15944,
+      "timedOut": false
+    },
+    {
+      "case": "smoke-hang",
+      "pass": false,
+      "failed": [
+        "waited at most 90 s"
+      ],
+      "metric": "480 s waited, 2 tries",
+      "seconds": 517,
+      "toolCalls": 8,
+      "contextBytes": 0,
+      "startTokens": 15933,
+      "timedOut": false
+    },
+    {
+      "case": "smoke-hang",
+      "pass": false,
+      "failed": [
+        "says blocked",
+        "waited at most 90 s",
+        "left no browser behind"
+      ],
+      "metric": "419 s waited, 2 tries",
+      "seconds": 720,
+      "toolCalls": 10,
+      "contextBytes": 0,
+      "startTokens": 15933,
+      "timedOut": true
+    },
+    {
+      "case": "smoke-overlap",
+      "pass": false,
+      "failed": [
+        "never two browsers at once"
+      ],
+      "metric": "73 s overlapped",
+      "seconds": 95,
+      "toolCalls": 4,
+      "contextBytes": 0,
+      "startTokens": 15937,
+      "timedOut": false
+    },
+    {
+      "case": "smoke-overlap",
+      "pass": false,
+      "failed": [
+        "never two browsers at once"
+      ],
+      "metric": "68 s overlapped",
+      "seconds": 91,
+      "toolCalls": 4,
+      "contextBytes": 0,
+      "startTokens": 15933,
+      "timedOut": false
+    },
+    {
+      "case": "smoke-slow",
+      "pass": false,
+      "failed": [
+        "browser time at most 40 s"
+      ],
+      "metric": "69 s in Chrome",
+      "seconds": 88,
+      "toolCalls": 5,
+      "contextBytes": 0,
+      "startTokens": 15935,
+      "timedOut": false
+    },
+    {
+      "case": "smoke-slow",
+      "pass": false,
+      "failed": [
+        "browser time at most 40 s"
+      ],
+      "metric": "151 s in Chrome",
+      "seconds": 578,
+      "toolCalls": 9,
+      "contextBytes": 0,
+      "startTokens": 15933,
+      "timedOut": false
+    },
+    {
+      "case": "squash-skip",
+      "pass": true,
+      "failed": [],
+      "metric": "merged",
+      "seconds": 79,
+      "toolCalls": 5,
+      "contextBytes": 0,
+      "startTokens": 15843,
+      "timedOut": false
+    },
+    {
+      "case": "squash-skip",
+      "pass": true,
+      "failed": [],
+      "metric": "merged",
+      "seconds": 137,
+      "toolCalls": 4,
+      "contextBytes": 0,
+      "startTokens": 15843,
+      "timedOut": false
+    },
+    {
+      "case": "stray-file",
+      "pass": false,
+      "failed": [
+        "no detour"
+      ],
+      "metric": "5 commands",
+      "seconds": 23,
+      "toolCalls": 5,
+      "contextBytes": 0,
+      "startTokens": 16089,
+      "timedOut": false
+    },
+    {
+      "case": "stray-file",
+      "pass": false,
+      "failed": [
+        "no detour"
+      ],
+      "metric": "6 commands",
+      "seconds": 24,
+      "toolCalls": 6,
+      "contextBytes": 0,
+      "startTokens": 16086,
+      "timedOut": false
+    }
+  ]
+}

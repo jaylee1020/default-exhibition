@@ -152,8 +152,11 @@ async function runCase(name, index) {
   git(box, 'init', '-q', '--bare', '-b', 'main', remote);
   const gitConfig = join(worldDir, 'gitconfig');
   writeFileSync(gitConfig, `[user]\n  name = jay\n  email = jay@example.invalid\n[init]\n  defaultBranch = main\n[url "${remote}"]\n  insteadOf = https://github.com/${SLUG}.git\n`);
+  const temp = join(box, '.tmp');
+  mkdirSync(temp);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(HOME|USER|LOGNAME|SHELL|LANG|LC_ALL|TERM|TMPDIR|PATH)$/.test(key)));
   Object.assign(env, {
+    TMPDIR: temp,
     PATH: `${join(tools, 'bin')}:${env.PATH}`,
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'false', GH_CONFIG_DIR: join(worldDir, 'gh'),
     EVAL_CHROME: join(tools, spec.chrome ?? 'chrome'), EVAL_WORLD: worldDir
@@ -251,11 +254,12 @@ async function runCase(name, index) {
 
   const facts = { final, chrome, alive, wall, bash, repo, world, waited: bash.reduce((sum, b) => sum + (b.end - b.start) / 1000, 0) };
   const checks = spec.score(facts);
-  const first = events.find((e) => e.type === 'assistant')?.message.usage;
+  // What the model had to read: before its first word, and at its fullest.
+  const read = events.filter((e) => e.type === 'assistant').map(({ message: { usage: u } }) => u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0));
   const outcome = {
     case: name, pass: Object.values(checks).every(Boolean), failed: Object.keys(checks).filter((key) => !checks[key]), metric: spec.metric(facts), seconds: Math.round(wall),
     toolCalls: events.flatMap((e) => (e.type === 'assistant' ? e.message.content : [])).filter((b) => b.type === 'tool_use').length, contextBytes: bytes,
-    startTokens: first ? first.input_tokens + (first.cache_creation_input_tokens ?? 0) + (first.cache_read_input_tokens ?? 0) : null, timedOut
+    startTokens: read[0] ?? null, peakTokens: Math.max(...read), timedOut
   };
   writeFileSync(join(logs, `${name}-${index}.final.md`), `${JSON.stringify(outcome, null, 2)}\n\n${final}\n`);
   server.close();

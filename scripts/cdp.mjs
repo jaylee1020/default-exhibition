@@ -231,7 +231,8 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () =>
 /** Minimal Chrome DevTools Protocol client over one flattened browser WebSocket connection. */
 export async function connectCDP(wsUrl) {
   const socket = new WebSocket(wsUrl);
-  const stuck = new Error('Chrome started but does not answer, so nothing was tested. This is a problem with Chrome on this computer, not with the site.');
+  const stuck = new Error('Chrome started but does not answer, so nothing was tested. The cause is this computer, not the code; running this again right away gives the same result.');
+  stuck.stack = stuck.message; // Our own stack trace would point readers at the wrong place.
   await new Promise((done, fail) => {
     setTimeout(() => fail(stuck), ANSWER_MS).unref();
     socket.onopen = done;

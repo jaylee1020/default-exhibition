@@ -230,7 +230,7 @@ async function main() {
   if (options.json) {
     console.log(JSON.stringify({ pass: failed.length === 0, checks }, null, 2));
   } else {
-    for (const c of checks) console.log(`${c.pass ? 'ok  ' : 'FAIL'} ${c.id}${c.pass ? '' : `  ${JSON.stringify(c.detail)}`}`);
+    for (const c of failed) console.log(`FAIL ${c.id}  ${JSON.stringify(c.detail)}`);
     console.log(failed.length ? `${failed.length} of ${checks.length} checks failed` : `all ${checks.length} checks passed`);
   }
   process.exitCode = failed.length ? 1 : 0;

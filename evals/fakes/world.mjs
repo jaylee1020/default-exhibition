@@ -40,7 +40,7 @@ export function openWorld(dir) {
         encoding: 'utf8',
         env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: 'true', IMMUTABLE_BASE: base }
       });
-      const result = { pass: run.status === 0, log: run.stdout.slice(-6000) };
+      const result = { pass: run.status === 0, log: run.stdout };
       writeFileSync(cache, JSON.stringify(result));
       return result;
     } finally {
