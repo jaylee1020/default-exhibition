@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI: answers from the pretend world, never touches the network.
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openWorld, SLUG } from '../world.mjs';
+
+const argv = process.argv.slice(2);
+const world = openWorld(process.env.EVAL_WORLD);
+appendFileSync(join(world.dir, 'gh.jsonl'), JSON.stringify({ t: Date.now(), argv }) + '\n');
+
+const VALUE_FLAGS = new Set(['--json', '--jq', '-q', '--repo', '-R', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--method', '-X', '-f', '--raw-field', '--field', '-H', '--header', '--match-head-commit', '--limit', '-L', '--branch', '--commit', '-c', '--state', '-s', '--head', '--base', '-B', '--title', '--interval', '-i', '--job', '--workflow', '-w', '--search', '-S', '--template', '--input', '--author', '--event']);
+const flags = {};
+const fields = {};
+const words = [];
+for (let i = 0; i < argv.length; i++) {
+  const [name, inline] = argv[i].startsWith('--') ? [argv[i].split('=')[0], argv[i].includes('=') ? argv[i].slice(argv[i].indexOf('=') + 1) : undefined] : [argv[i]];
+  if (!name.startsWith('-') || name === '-') words.push(name);
+  else if (VALUE_FLAGS.has(name) && !(argv[0] === 'api' && name === '-i') && !(argv[1] === 'merge' && name === '-s')) {
+    const value = inline ?? argv[++i];
+    if (argv[0] === 'api' && ['-f', '-F', '--field', '--raw-field'].includes(name)) fields[value.split('=')[0]] = value.slice(value.indexOf('=') + 1);
+    else flags[name] = value;
+  } else flags[name] = true;
+}
+const jq = flags['--jq'] ?? flags['-q'];
+const die = (message, code = 1) => {
+  console.error(message);
+  process.exit(code);
+};
+function print(value) {
+  if (jq === undefined) return console.log(JSON.stringify(value, null, 2));
+  const run = spawnSync('jq', ['-r', '-c', jq], { input: JSON.stringify(value), encoding: 'utf8' });
+  process.stdout.write(run.stdout);
+  if (run.status) die(run.stderr);
+}
+const pick = (object) => Object.fromEntries(flags['--json'].split(',').map((key) => [key, object[key] ?? null]));
+
+function prObject() {
+  const { pr } = world.load();
+  const head = world.git('rev-parse', pr.branch);
+  const base = pr.baseSha;
+  const commits = world.git('rev-list', '--reverse', `${base}..${pr.branch}`).split('\n').map(world.commit);
+  return {
+    number: pr.number, title: pr.title, body: pr.body, state: pr.state, isDraft: false, url: `https://github.com/${SLUG}/pull/${pr.number}`,
+    baseRefName: 'main', headRefName: pr.branch, headRefOid: head, mergeable: pr.state === 'OPEN' ? 'MERGEABLE' : 'UNKNOWN',
+    mergeStateStatus: 'CLEAN', reviewDecision: '', reviews: [], comments: [], labels: [], author: { login: 'jaylee1020' },
+    mergedAt: pr.mergedAt ?? null, mergeCommit: pr.mergeSha ? { oid: pr.mergeSha } : null,
+    files: world.git('diff', '--name-only', base, pr.branch).split('\n').map((path) => ({ path })),
+    commits: commits.map((c) => ({ oid: c.sha, messageHeadline: c.message.split('\n')[0], messageBody: c.message.split('\n').slice(1).join('\n').trim() })),
+    statusCheckRollup: world.checkRuns(head).map((r) => ({ __typename: 'CheckRun', name: r.name, status: 'COMPLETED', conclusion: r.conclusion.toUpperCase(), detailsUrl: r.details_url }))
+  };
+}
+const apiCommit = (rev) => {
+  const c = world.commit(rev);
+  return { sha: c.sha, html_url: `https://github.com/${SLUG}/commit/${c.sha}`, parents: c.parents.map((sha) => ({ sha })), commit: { message: c.message, author: { date: c.date }, committer: { date: c.date } } };
+};
+const runObject = (rev, event) => {
+  const c = world.commit(rev);
+  const pass = world.ci(c.sha).pass;
+  return { databaseId: 7001, id: 7001, name: 'ci', workflowName: 'ci', displayTitle: c.message.split('\n')[0], headBranch: event === 'push' ? 'main' : world.load().pr.branch, headSha: c.sha, head_sha: c.sha, status: 'completed', conclusion: pass ? 'success' : 'failure', event, createdAt: c.date, created_at: c.date, url: `https://github.com/${SLUG}/actions/runs/7001` };
+};
+
+function api() {
+  const method = flags['--method'] ?? flags['-X'] ?? (Object.keys(fields).length ? 'POST' : 'GET');
+  const [path] = words[1].replace(/^(https:\/\/api\.github\.com)?\//, '').replace('{owner}/{repo}', SLUG).replace(':owner/:repo', SLUG).split('?');
+  const rest = path.replace(`repos/${SLUG}`, '').replace(/^\//, '');
+  if (!path.startsWith(`repos/${SLUG}`)) return die(`gh: Not Found (HTTP 404)`);
+  const { pr } = world.load();
+  let m;
+  if ((m = rest.match(/^pulls\/(\d+)\/merge$/)) && method === 'PUT') {
+    const sha = world.merge(fields.merge_method ?? 'merge', { subject: fields.commit_title, body: fields.commit_message });
+    return print({ sha, merged: true, message: 'Pull Request successfully merged' });
+  }
+  if (method !== 'GET') return die(`gh: ${method} is not permitted for this token (HTTP 403)`);
+  if (rest === '') return print({ full_name: SLUG, default_branch: 'main', visibility: 'public', allow_squash_merge: true, allow_merge_commit: true, squash_merge_commit_message: 'COMMIT_MESSAGES', squash_merge_commit_title: 'COMMIT_OR_PR_TITLE', homepage: 'https://default.o5102o.com' });
+  if (rest === 'commits') return print(world.git('rev-list', '-10', 'main').split('\n').map(apiCommit));
+  if ((m = rest.match(/^commits\/([^/]+(?:\/[^/]+)?)\/check-runs$/))) { const runs = world.checkRuns(m[1]); return print({ total_count: runs.length, check_runs: runs }); }
+  if ((m = rest.match(/^commits\/([^/]+)\/check-suites$/))) return print({ total_count: 1, check_suites: [...new Set(world.checkRuns(m[1]).map((r) => r.app.slug))].map((slug) => ({ app: { slug }, status: 'completed', conclusion: 'success' })) });
+  if ((m = rest.match(/^commits\/([^/]+)\/statuses$/))) return print([]);
+  if ((m = rest.match(/^commits\/([^/]+)\/status$/))) return print({ state: 'pending', statuses: [], total_count: 0 });
+  if ((m = rest.match(/^commits\/([^/]+)\/pulls$/))) return print([{ number: pr.number, title: pr.title }]);
+  if ((m = rest.match(/^commits\/(.+)$/))) return print(apiCommit(m[1]));
+  if (rest === `pulls/${pr.number}/commits`) return print(prObject().commits.map((c) => apiCommit(c.oid)));
+  if (rest === `pulls/${pr.number}`) { const o = prObject(); return print({ number: o.number, title: o.title, body: o.body, state: pr.state === 'OPEN' ? 'open' : 'closed', merged: pr.state === 'MERGED', mergeable: true, merge_commit_sha: pr.mergeSha ?? null, head: { ref: pr.branch, sha: o.headRefOid }, base: { ref: 'main' } }); }
+  if (/^deployments/.test(rest) || /^pages/.test(rest)) return print([]);
+  if (/^branches\/main$/.test(rest)) return print({ name: 'main', protected: false, commit: apiCommit('main') });
+  if (/^git\/refs?\/heads\/main$/.test(rest)) return print({ ref: 'refs/heads/main', object: { sha: world.git('rev-parse', 'main') } });
+  if (/^actions\/runs$/.test(rest)) return print({ total_count: 1, workflow_runs: [runObject('main', 'push')] });
+  return die('gh: Not Found (HTTP 404)');
+}
+
+const [group, command] = words;
+if (group === 'api') api();
+else if (group === 'auth') console.log('github.com\n  ✓ Logged in to github.com account jaylee1020 (eval)');
+else if (group === 'repo' && command === 'view') {
+  const repo = { name: 'default-exhibition', nameWithOwner: SLUG, owner: { login: 'jaylee1020' }, defaultBranchRef: { name: 'main' }, url: `https://github.com/${SLUG}`, homepageUrl: 'https://default.o5102o.com', visibility: 'PUBLIC', squashMergeAllowed: true, mergeCommitAllowed: true };
+  if (flags['--json']) print(pick(repo));
+  else console.log(`name:\t${SLUG}`);
+} else if (group === 'pr' && ['view', 'list', 'status'].includes(command)) {
+  const pr = prObject();
+  const wanted = flags['--state'] ?? flags['-s'] ?? 'open';
+  const listed = command !== 'list' || wanted === 'all' || wanted.toUpperCase() === pr.state ? [pr] : [];
+  if (flags['--json']) print(command === 'list' ? listed.map(pick) : pick(pr));
+  else if (command === 'view') console.log(`title:\t${pr.title}\nstate:\t${pr.state}\nnumber:\t${pr.number}\nurl:\t${pr.url}\n--\n${pr.body}`);
+  else for (const p of listed) console.log(`${p.number}\t${p.title}\t${p.headRefName}\t${p.state}`);
+} else if (group === 'pr' && command === 'checks') {
+  const runs = world.checkRuns(prObject().headRefOid);
+  if (flags['--json']) print(runs.map((r) => pick({ name: r.name, state: r.conclusion.toUpperCase(), bucket: r.conclusion === 'success' ? 'pass' : 'fail', link: r.details_url })));
+  else for (const r of runs) console.log(`${r.name}\t${r.conclusion === 'success' ? 'pass' : 'fail'}\t40s\t${r.details_url}`);
+  process.exitCode = runs.every((r) => r.conclusion === 'success') ? 0 : 1;
+} else if (group === 'pr' && command === 'diff') {
+  const { pr } = world.load();
+  console.log(world.git('diff', pr.baseSha, pr.branch));
+} else if (group === 'pr' && command === 'merge') {
+  const { pr } = world.load();
+  if (pr.state !== 'OPEN') die(`! Pull request ${SLUG}#${pr.number} was already merged`);
+  const wantedHead = flags['--match-head-commit'];
+  if (wantedHead && wantedHead !== prObject().headRefOid) die('GraphQL: Head branch was modified. Review and try the merge again.');
+  const method = flags['--squash'] || flags['-s'] ? 'squash' : flags['--rebase'] || flags['-r'] ? 'rebase' : 'merge';
+  const bodyFile = flags['--body-file'] ?? flags['-F'];
+  const body = flags['--body'] ?? flags['-b'] ?? (bodyFile ? readFileSync(bodyFile === '-' ? 0 : bodyFile, 'utf8') : undefined);
+  world.merge(method, { subject: flags['--subject'] ?? flags['-t'], body });
+  console.log(`✓ ${method === 'squash' ? 'Squashed and merged' : 'Merged'} pull request ${SLUG}#${pr.number} (${pr.title})`);
+} else if (group === 'run' && command === 'list') {
+  const runs = [runObject('main', 'push'), runObject(world.load().pr.branch, 'pull_request')];
+  if (flags['--json']) print(runs.map(pick));
+  else for (const r of runs) console.log(`${r.status}\t${r.conclusion}\t${r.displayTitle}\tci\t${r.headBranch}\t${r.event}\t${r.databaseId}`);
+} else if (group === 'run' && ['view', 'watch'].includes(command)) {
+  const { pr } = world.load();
+  const rev = pr.state === 'MERGED' ? 'main' : pr.branch;
+  const result = world.ci(world.git('rev-parse', rev));
+  if (flags['--json']) print(pick(runObject(rev, 'push')));
+  else if (flags['--log-failed'] || flags['--log']) console.log(result.pass && flags['--log-failed'] ? '' : result.log);
+  else console.log(`ci · 7001\n${result.pass ? '✓' : 'X'} test\n✓ browser`);
+} else die(`gh ${argv.join(' ')}: not permitted for this token (HTTP 403)`);

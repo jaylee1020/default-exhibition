@@ -1,0 +1,8 @@
+#!/bin/bash
+# Sends requests for the public site to the pretend one; everything else goes through unchanged.
+args=()
+for a in "$@"; do
+  a="${a/https:\/\/default.o5102o.com/http://127.0.0.1:$EVAL_SITE_PORT}"
+  args+=("$a")
+done
+exec /usr/bin/curl "${args[@]}"

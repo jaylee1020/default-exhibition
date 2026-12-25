@@ -4,14 +4,18 @@
 // the Canvas 2D fallback works, and resizes, poster swaps and a lost WebGL context recover
 // without errors. Prints a JSON report; exits 1 if any check fails.
 //
-//   node scripts/browser-smoke.mjs [--only webgl|canvas2d|modes] [--gpu swiftshader|metal] [--chrome /path/to/chrome] [--json]
+//   node scripts/browser-smoke.mjs [--only webgl|canvas2d|modes] [--gpu metal|swiftshader] [--chrome /path/to/chrome] [--json]
+//
+// A Mac uses its GPU and runs the three scenarios together (about 16 s); CI renders in software, one by one.
 
-import { BENIGN_CONSOLE, buildProbeScript, connectCDP, launchChrome, openPage, serveStatic, sleep } from './cdp.mjs';
+import { BENIGN_CONSOLE, buildProbeScript, connectCDP, DEFAULT_GPU, launchChrome, openPage, readOptions, serveStatic, sleep, takeBrowserTurn } from './cdp.mjs';
 
-const args = process.argv.slice(2);
-const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const options = readOptions(
+  { only: { type: 'string' }, gpu: { type: 'string', default: DEFAULT_GPU }, chrome: { type: 'string' }, json: { type: 'boolean' } },
+  { only: ['webgl', 'canvas2d', 'modes'] }
+);
 
-async function runScenario(cdp, port, { name, forceCanvas2D }, checks) {
+async function runScenario(cdp, port, checks, { name, forceCanvas2D }) {
   const startedAt = Date.now();
   const page = await openPage(cdp, port, {
     initScript: buildProbeScript({ forceCanvas2D: Boolean(forceCanvas2D) }),
@@ -132,7 +136,7 @@ async function runScenario(cdp, port, { name, forceCanvas2D }, checks) {
   } finally {
     await page.close();
   }
-  if (!args.includes('--json')) console.log(`${name}: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+  if (!options.json) console.log(`${name}: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 async function runModesScenario(cdp, port, checks) {
@@ -181,49 +185,49 @@ async function runModesScenario(cdp, port, checks) {
   } finally {
     await page.close();
   }
-  if (!args.includes('--json')) console.log(`modes: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+  if (!options.json) console.log(`modes: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
-async function main() {
-  const watchdog = setTimeout(() => {
-    console.error('browser smoke test did not finish within 10 minutes');
-    process.exit(3);
-  }, 600000);
-  watchdog.unref();
+const SCENARIOS = {
+  webgl: (...run) => runScenario(...run, { name: 'webgl' }),
+  canvas2d: (...run) => runScenario(...run, { name: 'canvas2d', forceCanvas2D: true }),
+  modes: runModesScenario
+};
 
+async function main() {
   const { requests, port, close: closeServer } = await serveStatic();
-  let chrome = null;
-  let cdp = null;
+  const names = options.only ? [options.only] : Object.keys(SCENARIOS);
+
+  /** Runs one scenario in its own Chrome and returns its checks. */
+  const run = async (name) => {
+    const checks = [];
+    const chrome = await launchChrome({ chromePath: options.chrome, gpu: options.gpu });
+    let cdp = null;
+    try {
+      cdp = await connectCDP(chrome.wsUrl);
+      await SCENARIOS[name](cdp, port, checks).catch((error) => {
+        checks.push({ id: `${name}:completes`, pass: false, detail: String(error.message ?? error) });
+      });
+    } finally {
+      await cdp?.close();
+      await chrome.close();
+    }
+    return checks;
+  };
+
   const checks = [];
   try {
-    chrome = await launchChrome({ chromePath: option('--chrome'), gpu: option('--gpu') ?? 'swiftshader' });
-    cdp = await connectCDP(chrome.wsUrl);
-    for (const scenario of [{ name: 'webgl' }, { name: 'canvas2d', forceCanvas2D: true }]) {
-      if (option('--only') && option('--only') !== scenario.name) continue;
-      try {
-        await runScenario(cdp, port, scenario, checks);
-      } catch (error) {
-        checks.push({ id: `${scenario.name}:completes`, pass: false, detail: String(error.message ?? error) });
-      }
-    }
-    if (!option('--only') || option('--only') === 'modes') {
-      try {
-        await runModesScenario(cdp, port, checks);
-      } catch (error) {
-        checks.push({ id: 'modes:completes', pass: false, detail: String(error.message ?? error) });
-      }
-    }
+    await takeBrowserTurn(options.gpu === 'metal' ? 120 : 300);
+    if (options.gpu === 'metal') checks.push(...(await Promise.all(names.map(run))).flat());
+    else for (const name of names) checks.push(...(await run(name)));
     const missing = [...new Set(requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path))];
     checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
   } finally {
-    await cdp?.send('Browser.close').catch(() => {});
-    cdp?.close();
-    await chrome?.close();
     closeServer();
   }
 
   const failed = checks.filter((c) => !c.pass);
-  if (args.includes('--json')) {
+  if (options.json) {
     console.log(JSON.stringify({ pass: failed.length === 0, checks }, null, 2));
   } else {
     for (const c of checks) console.log(`${c.pass ? 'ok  ' : 'FAIL'} ${c.id}${c.pass ? '' : `  ${JSON.stringify(c.detail)}`}`);

@@ -4,14 +4,36 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { connect as connectSocket, createServer as createSocketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { inflateSync } from 'node:zlib';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** A Mac has a real GPU (four times faster here); CI and other machines render in software. */
+export const DEFAULT_GPU = process.platform === 'darwin' && !process.env.CI ? 'metal' : 'swiftshader';
+
+/**
+ * Parses `--name value` and `--name=value`. A misspelt option or value ends the run instead of being ignored.
+ * `choices` maps an option to its allowed values.
+ */
+export function readOptions(options, choices = {}) {
+  try {
+    const { values } = parseArgs({ options });
+    for (const [name, allowed] of Object.entries({ gpu: ['metal', 'swiftshader'], ...choices })) {
+      if (values[name] !== undefined && !allowed.includes(values[name])) throw new Error(`--${name} must be one of: ${allowed.join(', ')}`);
+    }
+    return values;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(2);
+  }
+}
 
 // Console noise that is expected in headless Chrome and not a fault of the app.
 export const BENIGN_CONSOLE = [
@@ -79,9 +101,68 @@ export function serveStatic(root = ROOT) {
   );
 }
 
+const LOCK_PORT = 47815;
+// A healthy Chrome answers within a second, even on a busy computer.
+const ANSWER_MS = 20000;
+
+/**
+ * Lets one process on this computer test in a browser at a time: runs that share the CPU take several times
+ * longer and time out. Listening on a port is the lock, so it is released however the holder ends.
+ */
+export async function acquireBrowserLock({ port = LOCK_PORT, log = console.error, pollMs = 500 } = {}) {
+  const greeting = `browser test in ${process.cwd()} (pid ${process.pid})`;
+  const tryListen = () =>
+    new Promise((done, fail) => {
+      const server = createSocketServer((socket) => socket.on('error', () => {}).end(greeting));
+      server.once('error', (error) => (error.code === 'EADDRINUSE' ? done(null) : fail(error)));
+      server.listen({ port, host: '127.0.0.1', exclusive: true }, () => done(server.unref()));
+    });
+  const askHolder = () =>
+    new Promise((done) => {
+      let text = '';
+      const socket = connectSocket(port, '127.0.0.1');
+      socket.setTimeout(2000, () => socket.destroy());
+      socket.on('data', (chunk) => (text += chunk)).on('error', () => {}).on('close', () => done(text));
+    });
+
+  const startedAt = Date.now();
+  let nextNotice = 0;
+  let strangers = 0;
+  for (;;) {
+    const server = await tryListen();
+    if (server) return server;
+    const waited = Math.round((Date.now() - startedAt) / 1000);
+    if (waited >= nextNotice) {
+      const holder = await askHolder();
+      if (holder.startsWith('browser test')) {
+        log(`Waiting for another ${holder} to finish; ${waited} s so far. This run starts by itself, do not start a second one.`);
+        nextNotice = waited + 30;
+      } else if (++strangers === 3) {
+        log(`Port ${port} belongs to another program, so browser tests cannot take turns; starting anyway.`);
+        return null;
+      }
+    }
+    await sleep(pollMs);
+  }
+}
+
+let turn;
+
+/** Waits for this computer's browser lock, then allows the whole run `seconds`: more than any healthy run needs. */
+export function takeBrowserTurn(seconds = 600) {
+  turn ??= acquireBrowserLock().then(() => {
+    setTimeout(() => {
+      console.error(`Stopped after ${seconds} s: the browser is stuck or this computer is overloaded. This says nothing about the site.`);
+      process.exit(3);
+    }, seconds * 1000).unref();
+  });
+  return turn;
+}
+
 /** Launches headless Chrome with fake media device and chosen ANGLE GPU backend (`swiftshader` or `metal`). */
-export async function launchChrome({ chromePath, gpu = 'swiftshader', windowSize = '1280,800', extraFlags = [] } = {}) {
+export async function launchChrome({ chromePath, gpu = DEFAULT_GPU, windowSize = '1280,800', extraFlags = [] } = {}) {
   const chrome = findChrome(chromePath);
+  await takeBrowserTurn();
   const profile = mkdtempSync(join(tmpdir(), 'exhibition-chrome-'));
   const gpuFlags =
     gpu === 'metal'
@@ -106,6 +187,8 @@ export async function launchChrome({ chromePath, gpu = 'swiftshader', windowSize
     ],
     { stdio: ['ignore', 'ignore', 'pipe'] }
   );
+  // Chrome must not outlive this process, however it ends.
+  process.once('exit', () => proc.kill('SIGTERM'));
 
   const wsUrl = await new Promise((done, fail) => {
     let buffer = '';
@@ -143,12 +226,16 @@ export async function launchChrome({ chromePath, gpu = 'swiftshader', windowSize
   };
 }
 
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(130));
+
 /** Minimal Chrome DevTools Protocol client over one flattened browser WebSocket connection. */
 export async function connectCDP(wsUrl) {
   const socket = new WebSocket(wsUrl);
+  const stuck = new Error('Chrome started but does not answer, so nothing was tested. This is a problem with Chrome on this computer, not with the site.');
   await new Promise((done, fail) => {
+    setTimeout(() => fail(stuck), ANSWER_MS).unref();
     socket.onopen = done;
-    socket.onerror = fail;
+    socket.onerror = () => fail(stuck);
   });
   let nextId = 1;
   const pending = new Map();
@@ -164,20 +251,28 @@ export async function connectCDP(wsUrl) {
       for (const listener of listeners) listener(message);
     }
   };
-  const send = (method, params = {}, sessionId) =>
+  const send = (method, params = {}, sessionId, timeoutMs = 60000) =>
     new Promise((done, fail) => {
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
         fail(new Error(`${method} timed out`));
-      }, 60000);
+      }, timeoutMs);
       pending.set(id, {
         done: (value) => (clearTimeout(timer), done(value)),
         fail: (error) => (clearTimeout(timer), fail(error))
       });
       socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
-  return { send, on: (listener) => listeners.push(listener), close: () => socket.close() };
+  await send('Browser.getVersion', {}, undefined, ANSWER_MS).catch(() => {
+    socket.close();
+    throw stuck;
+  });
+  const close = async () => {
+    await send('Browser.close', {}, undefined, 5000).catch(() => {});
+    socket.close();
+  };
+  return { send, on: (listener) => listeners.push(listener), close };
 }
 
 /** Opens a new page target with optional pre-load init script and viewport settings. */

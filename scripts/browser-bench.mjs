@@ -7,19 +7,23 @@
 //
 //   node scripts/browser-bench.mjs [--gpu metal|swiftshader] [--tiers default,apple,ultra] [--viewport 1280x800] [--duration 3000] [--chrome /path] [--json]
 
-import { BENIGN_CONSOLE, buildProbeScript, connectCDP, launchChrome, openPage, serveStatic, sleep } from './cdp.mjs';
+import { BENIGN_CONSOLE, buildProbeScript, connectCDP, DEFAULT_GPU, launchChrome, openPage, readOptions, serveStatic, sleep } from './cdp.mjs';
 
-const args = process.argv.slice(2);
-const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const asJson = args.includes('--json');
-
-const gpu = option('--gpu', 'swiftshader');
-const tiers = option('--tiers', 'default,apple,ultra')
+const options = readOptions({
+  gpu: { type: 'string', default: DEFAULT_GPU },
+  tiers: { type: 'string', default: 'default,apple,ultra' },
+  viewport: { type: 'string', default: '1280x800' },
+  duration: { type: 'string', default: '3000' },
+  chrome: { type: 'string' },
+  json: { type: 'boolean' }
+});
+const { gpu, json: asJson } = options;
+const tiers = options.tiers
   .split(',')
   .map((t) => t.trim())
   .filter(Boolean);
-const [vpW, vpH] = option('--viewport', '1280x800').split('x').map(Number);
-const durationMs = Number(option('--duration', '3000')) || 3000;
+const [vpW, vpH] = options.viewport.split('x').map(Number);
+const durationMs = Number(options.duration) || 3000;
 const round2 = (n) => Math.round(n * 100) / 100;
 
 function formatTable(headers, rows) {
@@ -140,17 +144,11 @@ async function benchTier(cdp, port, tierName, fixture = 'bench-hands') {
 }
 
 async function main() {
-  const watchdog = setTimeout(() => {
-    console.error('browser-bench did not finish within 5 minutes');
-    process.exit(3);
-  }, 300000);
-  watchdog.unref();
-
   const { port, close: closeServer } = await serveStatic();
   let chrome = null;
   let cdp = null;
   try {
-    chrome = await launchChrome({ chromePath: option('--chrome'), gpu, windowSize: `${vpW},${vpH}` });
+    chrome = await launchChrome({ chromePath: options.chrome, gpu, windowSize: `${vpW},${vpH}` });
     cdp = await connectCDP(chrome.wsUrl);
 
     const coldStart = await benchColdStart(cdp, port);
@@ -214,8 +212,7 @@ async function main() {
       )
     );
   } finally {
-    await cdp?.send('Browser.close').catch(() => {});
-    cdp?.close();
+    await cdp?.close();
     await chrome?.close();
     closeServer();
   }
