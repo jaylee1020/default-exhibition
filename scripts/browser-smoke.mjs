@@ -201,7 +201,9 @@ async function main() {
   /** Runs one scenario in its own Chrome and returns its checks. */
   const run = async (name) => {
     const checks = [];
-    const chrome = await launchChrome({ chromePath: options.chrome, gpu: options.gpu });
+    // Without a real GPU, Chrome draws Canvas 2D through the emulated one, about five times slower than on the CPU directly.
+    const extraFlags = name === 'canvas2d' && options.gpu === 'swiftshader' ? ['--disable-accelerated-2d-canvas'] : [];
+    const chrome = await launchChrome({ chromePath: options.chrome, gpu: options.gpu, extraFlags });
     let cdp = null;
     try {
       cdp = await connectCDP(chrome.wsUrl);
