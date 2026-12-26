@@ -30,6 +30,9 @@ jobs:
         scenarios: [webgl, canvas2d modes]
     runs-on: ubuntu-latest
     steps:
+      # A new runner reads Chrome from a slow disk the first time, which took 2 to 30 s. Start that during checkout.
+      - name: Read Chrome into memory in the background
+        run: cat /opt/google/chrome/{chrome,*.pak,*.dat,*.bin,*.so} > /dev/null 2>&1 &
       - uses: actions/checkout@v4
       # The runner's own Node drives Chrome well enough; installing another would only add seconds.
       - name: Headless Chrome smoke test (fake camera)
