@@ -7,6 +7,9 @@
 // and pixel delta on repulsion & poster swaps.
 //
 //   node scripts/browser-e2e.mjs [--only <suite>] [--gpu metal|swiftshader] [--chrome /path] [--json]
+//
+// Most of the time goes to waiting for the site's own timers, so a Mac runs up to four parts at once on its GPU
+// (about 35 s in all).
 
 import {
   analyzeImage,
@@ -22,22 +25,32 @@ import {
   sleep
 } from './cdp.mjs';
 
+// Each suite is one or more independent parts, which can run at the same time.
 const SUITES = {
-  'replay-full': suiteReplayFull,
-  'victory-cooldown': suiteVictoryCooldown,
-  'camera-visibility': suiteCameraAndVisibility,
-  'webgl-invariants': suiteWebGLInvariants,
-  'canvas2d-fallback': suiteCanvas2DFallback,
-  'step-pacing': suiteStepPacing,
-  'prod-default': suiteProdZeroOverhead,
-  'touch-fallback': suiteTouchFallback,
-  'auto-recovery': suiteAutoRecovery
+  'replay-full': [suiteReplayFull],
+  'victory-cooldown': [suiteVictoryCooldown],
+  'camera-visibility': [suiteCameraAndVisibility],
+  'webgl-invariants': [suiteWebGLInvariants],
+  'canvas2d-fallback': [suiteCanvas2DFallback],
+  'step-pacing': [suiteStepPacing],
+  'prod-default': [suiteProdZeroOverhead],
+  'touch-fallback': [suiteTouchFallback],
+  'auto-recovery': [
+    (...run) => recoverMissingCamera(...run, 'desktop', { width: 1280, height: 800, dpr: 1 }),
+    (...run) => recoverMissingCamera(...run, 'phone', { width: 390, height: 844, dpr: 2, mobile: true }),
+    recoverLostCamera,
+    recoverRefusedCamera,
+    recoverHiddenTab,
+    recoverTracking,
+    endRetriesInTouchMode
+  ]
 };
 const options = readOptions(
   { only: { type: 'string' }, gpu: { type: 'string', default: DEFAULT_GPU }, chrome: { type: 'string' }, json: { type: 'boolean' } },
   { only: Object.keys(SUITES) }
 );
 const asJson = options.json;
+const PARTS_AT_ONCE = options.gpu === 'metal' ? 4 : 1;
 
 async function waitFor(fn, { timeoutMs = 15000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -69,7 +82,6 @@ function filterRealErrors(errors, extraAllowed = []) {
 
 /** 1. Full choreographed `?replay=full` timeline + deterministic pixel-delta checks. */
 async function suiteReplayFull(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `replay-full:${id}`, pass: Boolean(pass), detail });
 
   // 1a. Visual non-solid & pixel delta verification under controlled manual replay (no screenshot timing race).
@@ -198,12 +210,10 @@ async function suiteReplayFull(cdp, port, checks) {
   } finally {
     await page.close();
   }
-  if (!asJson) console.log(`replay-full: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 2. Victory cooldown expiry check (`?replay=victory-cooldown`). */
 async function suiteVictoryCooldown(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `victory-cooldown:${id}`, pass: Boolean(pass), detail });
   const page = await openPage(cdp, port, {
     initScript: buildProbeScript(),
@@ -233,12 +243,10 @@ async function suiteVictoryCooldown(cdp, port, checks) {
   } finally {
     await page.close();
   }
-  if (!asJson) console.log(`victory-cooldown: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 3. Camera errors (`OverconstrainedError` retry, `NotAllowedError`, `NotFoundError`) + hidden->visible guards. */
 async function suiteCameraAndVisibility(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `camera-visibility:${id}`, pass: Boolean(pass), detail });
 
   // 3a. OverconstrainedError fallback retry succeeds.
@@ -356,8 +364,9 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
       window.__replay.nextPoster();
       const afterText = document.querySelector('.caption')?.textContent ?? '';
       const swaps = window.__debugMetrics.snapshot().events.posterSwaps;
+      const opens = window.__replay.getState().cameraOpens;
       window.__replay.disconnectCamera();
-      return { hidden, beforeText, afterText, swaps };
+      return { hidden, beforeText, afterText, swaps, opens };
     })()`);
     check(
       'hidden-blocks-poster-swap',
@@ -368,13 +377,13 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
     // Stay hidden 800ms -> camera must NOT reconnect while hidden.
     await sleep(800);
     const opensWhileHidden = await visPage.evaluate('window.__replay.getState().cameraOpens');
-    check('hidden-defers-camera-reconnect', opensWhileHidden === 1, { opensWhileHidden });
+    check('hidden-defers-camera-reconnect', opensWhileHidden === hiddenCheck.opens, { before: hiddenCheck.opens, opensWhileHidden });
 
     // Bring app tab back to foreground -> camera reconnects immediately (<1.5s, skipping 3s delay),
     // and poster swap now works.
     await cdp.send('Target.activateTarget', { targetId: visPage.targetId });
     const reconnected = await waitFor(
-      () => visPage.evaluate('window.__replay.getState().cameraOpens >= 2 && document.hidden === false'),
+      () => visPage.evaluate(`window.__replay.getState().cameraOpens > ${hiddenCheck.opens} && document.hidden === false`),
       { timeoutMs: 2500, intervalMs: 100 }
     );
     check('visible-reconnects-immediately', Boolean(reconnected), { reconnected });
@@ -391,12 +400,10 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
     await cdp.send('Target.closeTarget', { targetId: coverTab.targetId }).catch(() => {});
     await visPage.close();
   }
-  if (!asJson) console.log(`camera-visibility: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 4. WebGL invariants: alpha:false, mediump shaders, fractional `| 0` sampling, rapid resize, context loss/restore. */
 async function suiteWebGLInvariants(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `webgl-invariants:${id}`, pass: Boolean(pass), detail });
   // Mobile portrait viewport + ultra tier gives fractional spacing 1.15 (exercises `| 0` sampling).
   const page = await openPage(cdp, port, {
@@ -495,12 +502,10 @@ async function suiteWebGLInvariants(cdp, port, checks) {
   } finally {
     await page.close();
   }
-  if (!asJson) console.log(`webgl-invariants: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 5. Canvas 2D fallback (both unavailable WebGL and WebGL link failure) + unified draw count check. */
 async function suiteCanvas2DFallback(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `canvas2d-fallback:${id}`, pass: Boolean(pass), detail });
 
   // 5a. WebGL unavailable -> direct Canvas 2D fallback.
@@ -558,12 +563,10 @@ async function suiteCanvas2DFallback(cdp, port, checks) {
   } finally {
     await p2.close();
   }
-  if (!asJson) console.log(`canvas2d-fallback: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 6. 60Hz vs 120Hz step pacing (`draws/rAF`). */
 async function suiteStepPacing(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `step-pacing:${id}`, pass: Boolean(pass), detail });
 
   for (const [hz, minRatio, maxRatio] of [
@@ -590,12 +593,10 @@ async function suiteStepPacing(cdp, port, checks) {
       await page.close();
     }
   }
-  if (!asJson) console.log(`step-pacing: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 7. Production default path has zero replay/debug module requests. */
 async function suiteProdZeroOverhead(cdp, port, checks, requests) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `prod-default:${id}`, pass: Boolean(pass), detail });
   const beforeIdx = requests.length;
   const page = await openPage(cdp, port, {
@@ -620,12 +621,10 @@ async function suiteProdZeroOverhead(cdp, port, checks, requests) {
   } finally {
     await page.close();
   }
-  if (!asJson) console.log(`prod-default: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 8. Camera-free touch/pointer fallback mode (session-only, explicit opt-in from #camera-error). */
 async function suiteTouchFallback(cdp, port, checks) {
-  const startedAt = Date.now();
   const check = (id, pass, detail) => checks.push({ id: `touch-fallback:${id}`, pass: Boolean(pass), detail });
 
   // 8a. Mobile touch flow from OverconstrainedError -> #use-touch -> multi-touch repel -> timeout persistence.
@@ -847,13 +846,10 @@ async function suiteTouchFallback(cdp, port, checks) {
   } finally {
     await dPage.close();
   }
-
-  if (!asJson) console.log(`touch-fallback: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 /** 9. Unattended recovery: a failed, lost, refused or hidden camera and broken hand tracking all come back. */
-async function suiteAutoRecovery(cdp, port, checks) {
-  const startedAt = Date.now();
+function recoveryTools(cdp, port, checks) {
   const check = (id, pass, detail) => checks.push({ id: `auto-recovery:${id}`, pass: Boolean(pass), detail });
   const open = (query, options = {}) =>
     openPage(cdp, port, {
@@ -897,32 +893,35 @@ async function suiteAutoRecovery(cdp, port, checks) {
   };
   const isRunning = (from) => (s) => s.error === null && s.draws > from.draws + 10 && s.detects > from.detects + 3 && s.composites > from.composites;
 
-  // 9a. No camera at start (desktop and phone width): the error screen says it is reconnecting, the
-  // loops behind it stop, and the same poster comes back once the camera works.
-  for (const [label, viewport] of [
-    ['desktop', { width: 1280, height: 800, dpr: 1 }],
-    ['phone', { width: 390, height: 844, dpr: 2, mobile: true }]
-  ]) {
-    const page = await open('replay=camera-error-NotReadableError', { viewport });
-    try {
-      const failed = await until(page, (s) => s.error, 10000);
-      check(`${label}-start-failure-shown`, failed?.error === 'NotReadableError' && failed.reconnecting, failed);
-      const idle = await isIdle(page);
-      check(`${label}-idle-while-retrying`, idle.idle, idle);
-      const retried = await until(page, (s) => s.asked >= 2, 4000);
-      check(`${label}-retries-by-itself`, retried?.error === 'NotReadableError', retried);
-      await page.evaluate('window.__replay.setCameraError(null)');
-      const back = await until(page, isRunning(retried ?? failed), 8000);
-      check(`${label}-returns-to-poster`, back?.caption === failed?.caption && back.opens === 1, back);
-      const realErrors = filterRealErrors(back?.errors, [/Simulated NotReadableError/]);
-      check(`${label}-no-unexpected-errors`, back && realErrors.length === 0, realErrors);
-    } finally {
-      await page.close();
-    }
-  }
+  return { check, open, read, until, isIdle, isRunning };
+}
 
-  // 9b. Disconnect while running. A camera back within the first retry never shows the error
-  // screen; one that stays away does, until it is back.
+// 9a. No camera at start (desktop and phone width): the error screen says it is reconnecting, the
+// loops behind it stop, and the same poster comes back once the camera works.
+async function recoverMissingCamera(cdp, port, checks, requests, label, viewport) {
+  const { check, open, until, isIdle, isRunning } = recoveryTools(cdp, port, checks);
+  const page = await open('replay=camera-error-NotReadableError', { viewport });
+  try {
+    const failed = await until(page, (s) => s.error, 10000);
+    check(`${label}-start-failure-shown`, failed?.error === 'NotReadableError' && failed.reconnecting, failed);
+    const idle = await isIdle(page);
+    check(`${label}-idle-while-retrying`, idle.idle, idle);
+    const retried = await until(page, (s) => s.asked >= 2, 4000);
+    check(`${label}-retries-by-itself`, retried?.error === 'NotReadableError', retried);
+    await page.evaluate('window.__replay.setCameraError(null)');
+    const back = await until(page, isRunning(retried ?? failed), 8000);
+    check(`${label}-returns-to-poster`, back?.caption === failed?.caption && back.opens === 1, back);
+    const realErrors = filterRealErrors(back?.errors, [/Simulated NotReadableError/]);
+    check(`${label}-no-unexpected-errors`, back && realErrors.length === 0, realErrors);
+  } finally {
+    await page.close();
+  }
+}
+
+// 9b. Disconnect while running. A camera back within the first retry never shows the error
+// screen; one that stays away does, until it is back.
+async function recoverLostCamera(cdp, port, checks) {
+  const { check, open, read, until, isIdle, isRunning } = recoveryTools(cdp, port, checks);
   const lostPage = await open('replay=manual');
   try {
     await waitBooted(lostPage);
@@ -943,9 +942,12 @@ async function suiteAutoRecovery(cdp, port, checks) {
   } finally {
     await lostPage.close();
   }
+}
 
-  // 9c. A refused camera keeps its screen as it was, isn't asked for again while it is refused, and
-  // comes back after it is allowed. The few-minute wait runs 100 times faster here.
+// 9c. A refused camera keeps its screen as it was, isn't asked for again while it is refused, and
+// comes back after it is allowed. The few-minute wait runs 100 times faster here.
+async function recoverRefusedCamera(cdp, port, checks) {
+  const { check, open, read, until, isRunning } = recoveryTools(cdp, port, checks);
   const refusedPage = await open('replay=camera-error-NotAllowedError', {
     initScript: `
       window.__permission = 'denied';
@@ -965,8 +967,11 @@ async function suiteAutoRecovery(cdp, port, checks) {
   } finally {
     await refusedPage.close();
   }
+}
 
-  // 9d. The camera is off while the tab is hidden and back on when it is shown.
+// 9d. The camera is off while the tab is hidden and back on when it is shown.
+async function recoverHiddenTab(cdp, port, checks) {
+  const { check, open, read, until, isRunning } = recoveryTools(cdp, port, checks);
   const hiddenPage = await open('replay=manual');
   const coverTab = await cdp.send('Target.createTarget', { url: 'about:blank' });
   try {
@@ -985,8 +990,11 @@ async function suiteAutoRecovery(cdp, port, checks) {
     await cdp.send('Target.closeTarget', { targetId: coverTab.targetId }).catch(() => {});
     await hiddenPage.close();
   }
+}
 
-  // 9e. Ten tracking errors in a row: the poster keeps running and a new recognizer takes over.
+// 9e. Ten tracking errors in a row: the poster keeps running and a new recognizer takes over.
+async function recoverTracking(cdp, port, checks) {
+  const { check, open, read, until } = recoveryTools(cdp, port, checks);
   const trackPage = await open('replay=manual');
   try {
     await waitBooted(trackPage);
@@ -1002,8 +1010,11 @@ async function suiteAutoRecovery(cdp, port, checks) {
   } finally {
     await trackPage.close();
   }
+}
 
-  // 9f. Choosing touch mode ends the retries: the camera must not come on afterwards.
+// 9f. Choosing touch mode ends the retries: the camera must not come on afterwards.
+async function endRetriesInTouchMode(cdp, port, checks) {
+  const { check, open, read, until } = recoveryTools(cdp, port, checks);
   const touchPage = await open('replay=camera-error-NotReadableError');
   try {
     await until(touchPage, (s) => s.error, 10000);
@@ -1014,34 +1025,63 @@ async function suiteAutoRecovery(cdp, port, checks) {
   } finally {
     await touchPage.close();
   }
-  if (!asJson) console.log(`auto-recovery: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 
 async function main() {
-  const { requests, port, close: closeServer } = await serveStatic();
   const { gpu } = options;
-  let chrome = null;
-  let cdp = null;
-  const checks = [];
 
-  try {
-    chrome = await launchChrome({ chromePath: options.chrome, gpu });
-    cdp = await connectCDP(chrome.wsUrl);
-    for (const [name, suite] of Object.entries(SUITES)) {
-      if (options.only && options.only !== name) continue;
-      try {
-        await suite(cdp, port, checks, requests);
-      } catch (error) {
+  /** Runs one part with its own Chrome and server, so that parts can't disturb each other, and returns its checks. */
+  const run = async ({ name, label, part }) => {
+    const checks = [];
+    const { requests, port, close: closeServer } = await serveStatic();
+    let chrome = null;
+    let cdp = null;
+    try {
+      chrome = await launchChrome({ chromePath: options.chrome, gpu });
+      const startedAt = Date.now();
+      cdp = await connectCDP(chrome.wsUrl);
+      await part(cdp, port, checks, requests).catch((error) => {
         checks.push({ id: `${name}:completes`, pass: false, detail: String(error.message ?? error) });
-      }
+      });
+      if (!asJson) console.log(`${label}: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
+    } finally {
+      await cdp?.close();
+      await chrome?.close();
+      closeServer();
     }
-    const missing = [...new Set(requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path))];
-    checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
-  } finally {
-    await cdp?.close();
-    await chrome?.close();
-    closeServer();
+    return { checks, missing: requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path) };
+  };
+
+  const parts = Object.entries(SUITES)
+    .filter(([name]) => !options.only || options.only === name)
+    .flatMap(([name, list]) => list.map((part, i) => ({ name, part, label: list.length > 1 ? `${name} ${i + 1}/${list.length}` : name })));
+  const results = new Map();
+  // The longest part first, so that the others fit beside it.
+  const queue = [...parts].sort((a, b) => (b.part === recoverLostCamera) - (a.part === recoverLostCamera));
+  const shared = PARTS_AT_ONCE > 1 && parts.length > 1;
+  const again = [];
+  const worker = async () => {
+    for (let next; (next = queue.shift()); ) {
+      const result = await run(next).catch((error) => {
+        if (!shared) throw error;
+        return { checks: [{ id: error.message, pass: false }] };
+      });
+      results.set(next, result);
+      if (shared && result.checks.some((c) => !c.pass)) again.push(next);
+    }
+  };
+  await Promise.all(Array.from({ length: PARTS_AT_ONCE }, worker));
+  // Parts that share the computer can miss a short time window. Only a part that also fails alone has failed.
+  for (const part of again) {
+    const failed = results.get(part).checks.filter((c) => !c.pass).map((c) => c.id);
+    if (!asJson) console.log(`${part.label} failed beside other parts, running it again alone: ${failed.join(', ')}`);
+    results.set(part, await run(part));
   }
+
+  const done = parts.map((part) => results.get(part));
+  const checks = done.flatMap((result) => result.checks);
+  const missing = [...new Set(done.flatMap((result) => result.missing))];
+  checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
 
   const failed = checks.filter((c) => !c.pass);
   if (asJson) {
