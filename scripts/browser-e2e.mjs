@@ -1029,6 +1029,7 @@ async function endRetriesInTouchMode(cdp, port, checks) {
 
 async function main() {
   const { gpu } = options;
+  const missing = new Set(); // files not found in any run of any part, also one that is run again
 
   /** Runs one part with its own Chrome and server, so that parts can't disturb each other, and returns its checks. */
   const run = async ({ name, label, part }) => {
@@ -1048,8 +1049,9 @@ async function main() {
       await cdp?.close();
       await chrome?.close();
       closeServer();
+      for (const { status, path } of requests) if (status === 404 && path !== '/favicon.ico') missing.add(path);
     }
-    return { checks, missing: requests.filter((r) => r.status === 404 && r.path !== '/favicon.ico').map((r) => r.path) };
+    return checks;
   };
 
   const parts = Object.entries(SUITES)
@@ -1064,24 +1066,22 @@ async function main() {
     for (let next; (next = queue.shift()); ) {
       const result = await run(next).catch((error) => {
         if (!shared) throw error;
-        return { checks: [{ id: error.message, pass: false }] };
+        return [{ id: error.message, pass: false }];
       });
       results.set(next, result);
-      if (shared && result.checks.some((c) => !c.pass)) again.push(next);
+      if (shared && result.some((c) => !c.pass)) again.push(next);
     }
   };
   await Promise.all(Array.from({ length: PARTS_AT_ONCE }, worker));
   // Parts that share the computer can miss a short time window. Only a part that also fails alone has failed.
   for (const part of again) {
-    const failed = results.get(part).checks.filter((c) => !c.pass).map((c) => c.id);
+    const failed = results.get(part).filter((c) => !c.pass).map((c) => c.id);
     if (!asJson) console.log(`${part.label} failed beside other parts, running it again alone: ${failed.join(', ')}`);
     results.set(part, await run(part));
   }
 
-  const done = parts.map((part) => results.get(part));
-  const checks = done.flatMap((result) => result.checks);
-  const missing = [...new Set(done.flatMap((result) => result.missing))];
-  checks.push({ id: 'no-404s', pass: missing.length === 0, detail: missing });
+  const checks = parts.flatMap((part) => results.get(part));
+  checks.push({ id: 'no-404s', pass: missing.size === 0, detail: [...missing] });
 
   const failed = checks.filter((c) => !c.pass);
   if (asJson) {
