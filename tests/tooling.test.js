@@ -52,6 +52,20 @@ test('a Chrome that never gets ready is ended and its profile removed', async ()
   }
 });
 
+test('a run ends with its Chrome, even if a process Chrome started lives on', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'updater-chrome-'));
+  try {
+    const chromePath = join(dir, 'chrome');
+    writeFileSync(chromePath, '#!/bin/sh\nsleep 8 &\necho "DevTools listening on ws://127.0.0.1/x" >&2\nexec sleep 60\n', { mode: 0o755 });
+    const script = `import { startChrome } from ${JSON.stringify(new URL('../scripts/cdp.mjs', import.meta.url).href)};
+      await (await startChrome(${JSON.stringify({ chromePath, profileRoot: dir })})).close();`;
+    const { status, signal } = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000 });
+    assert.deepEqual({ status, signal }, { status: 0, signal: null });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('deploy check: reports the outcome, and gives up once a deploy can no longer start', async () => {
   const wait = async (message, checks) => {
     let clock = 0;
