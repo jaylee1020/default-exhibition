@@ -206,6 +206,8 @@ export async function startChrome({ chromePath, gpu = DEFAULT_GPU, windowSize = 
       });
       if (isRunning()) proc.kill('SIGKILL');
     }
+    // Google's updater, started by a Chrome that runs for 15 s or more, holds this pipe open after Chrome has gone.
+    proc.stderr.destroy();
     try {
       rmSync(profile, { recursive: true, force: true });
     } catch {
