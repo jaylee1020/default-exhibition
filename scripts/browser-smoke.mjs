@@ -116,7 +116,8 @@ async function runScenario(cdp, port, checks, { name, forceCanvas2D }) {
     }
     check('resized-canvas', canvas.cssW === '1280px' && canvas.cssH === '800px' && canvas.w === 2560 && canvas.h === 1600, canvas);
     const redrawn = (counts) => (forceCanvas2D ? counts.draws : counts.glDraws) > 0;
-    const after = await measure(500, (counts) => redrawn(counts) && counts.composites > 1);
+    // Hand tracking reports an error only after 10 failed detections in a row, at most one per frame and camera picture.
+    const after = await measure(1500, (counts) => redrawn(counts) && counts.composites > 1 && counts.frames >= 12);
     check('live-camera-and-hangul-after-stress', after.composites > 1, after);
     check('draws-after-stress', redrawn(after), after);
 
