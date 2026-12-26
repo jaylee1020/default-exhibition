@@ -31,6 +31,11 @@
   (subpath (param "EVALS"))
   (regex #"/default-exhibition/([^/]+/)?evals(/|$)")
   (subpath (param "GIT"))
+  ;; ...and later versions of the code, which hold the solutions of --suite effort.
+  (subpath (string-append (param "HOME") "/.t3/worktrees/default-exhibition"))
+  (subpath (string-append (param "HOME") "/default-exhibition"))
+  (regex #"/\.claude/projects/-Users-[^/]*default-exhibition")
+  (regex #"^/private/tmp/claude-[0-9]+/[^/]*default-exhibition")
   (subpath (param "LOGS")))
 
 (deny process-exec*
