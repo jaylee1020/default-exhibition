@@ -22,12 +22,18 @@ jobs:
           # Base for the "immutable assets are never modified in place" check.
           IMMUTABLE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
 
+  # Rendering without a GPU uses every core, so the scenarios are faster on two runners than together on one.
   browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenarios: [webgl, canvas2d modes]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Headless Chrome smoke test (fake camera, WebGL and Canvas 2D)
-        run: node scripts/browser-smoke.mjs --chrome "$(command -v google-chrome)"
+      # The runner's own Node drives Chrome well enough; installing another would only add seconds.
+      - name: Headless Chrome smoke test (fake camera)
+        run: |
+          for scenario in ${{ matrix.scenarios }}; do
+            node scripts/browser-smoke.mjs --only "$scenario" --chrome "$(command -v google-chrome)"
+          done
