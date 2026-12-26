@@ -391,6 +391,61 @@ async function suiteCameraAndVisibility(cdp, port, checks) {
     await cdp.send('Target.closeTarget', { targetId: coverTab.targetId }).catch(() => {});
     await visPage.close();
   }
+
+  // 3e. A camera frame skipped while idle must not count as a new one when a hidden tab returns.
+  // The test calls the animation and camera frame callbacks itself; a hidden tab gets neither.
+  const idlePage = await openPage(cdp, port, {
+    initScript: `(() => {
+      let id = 0;
+      const frames = new Map();
+      let onVideoFrame = null;
+      window.requestAnimationFrame = (cb) => (frames.set(++id, cb), id);
+      window.cancelAnimationFrame = (handle) => frames.delete(handle);
+      HTMLVideoElement.prototype.requestVideoFrameCallback = (cb) => ((onVideoFrame = cb), ++id);
+      HTMLVideoElement.prototype.cancelVideoFrameCallback = () => (onVideoFrame = null);
+      window.__step = (now, { cameraFrame }) => {
+        if (cameraFrame) onVideoFrame();
+        const due = [...frames.values()];
+        frames.clear();
+        for (const cb of due) cb(now);
+        const { detectCalls } = window.__replay.getState();
+        const { repellerCount } = window.__replay.getEngineStats();
+        return { detectCalls, repellerCount, victories: window.__debugMetrics.snapshot().events.victoryTriggers };
+      };
+    })()`,
+    url: `http://127.0.0.1:${port}/?replay=manual&debug=1&tier=default&seed=7`,
+    viewport: { width: 640, height: 400, dpr: 1 }
+  });
+  try {
+    const tracking = await waitFor(
+      () => idlePage.evaluate('__step(performance.now(), { cameraFrame: true }).detectCalls > 0').catch(() => false)
+    );
+    const seen = await idlePage.evaluate(`(() => {
+      const idle = performance.now() + 11000;
+      const before = __step(idle, { cameraFrame: true });
+      const hand = Array.from({ length: 21 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+      window.__replay.setOverride({ hands: [hand], gestures: ['Victory'] });
+      const skipped = __step(idle + 40, { cameraFrame: true });
+      const back = idle + 5000;
+      return {
+        before,
+        skipped,
+        returned: __step(back, { cameraFrame: false }),
+        fresh: __step(back + 160, { cameraFrame: true }),
+        fresh40ms: __step(back + 200, { cameraFrame: true }),
+        fresh200ms: __step(back + 360, { cameraFrame: true })
+      };
+    })()`);
+    check('idle-skips-camera-frame', tracking && seen.skipped.detectCalls === seen.before.detectCalls, seen);
+    check(
+      'idle-skipped-frame-stays-unused',
+      seen.returned.detectCalls === seen.before.detectCalls && seen.returned.repellerCount === 0,
+      seen.returned
+    );
+    check('idle-return-needs-full-victory-hold', seen.fresh40ms.victories === 0 && seen.fresh200ms.victories === 1, seen);
+  } finally {
+    await idlePage.close();
+  }
   if (!asJson) console.log(`camera-visibility: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 

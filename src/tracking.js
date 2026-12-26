@@ -1,6 +1,28 @@
 import { createBackoff } from './retry.js';
 
 export const MAX_TRACKING_ERRORS = 10; // consecutive detect errors before the recognizer is replaced
+export const IDLE_AFTER = 10000; // ms without a hand before tracking slows down
+export const IDLE_DETECT_INTERVAL = 100; // ms between detections while nobody is there
+
+/**
+ * Looking for hands costs the same whether or not someone is there. With no hand for IDLE_AFTER,
+ * look only every IDLE_DETECT_INTERVAL; the first hand found brings back every camera frame.
+ */
+export function createDetectionPacer() {
+  let lastHands = null;
+  let lastDetection = -Infinity;
+  return {
+    /** Whether to look for hands at `now` (ms). */
+    due(now) {
+      lastHands ??= now;
+      return now - lastHands < IDLE_AFTER || now - lastDetection >= IDLE_DETECT_INTERVAL;
+    },
+    detected(now, hasHands) {
+      lastDetection = now;
+      if (hasHands) lastHands = now;
+    }
+  };
+}
 
 /**
  * Owns the hand recognizer. It is created with `create()` (async) and, when creating it fails or

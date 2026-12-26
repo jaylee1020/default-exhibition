@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RETRY_DELAYS, STABLE_TIME } from '../src/retry.js';
-import { createHandTracker, MAX_TRACKING_ERRORS } from '../src/tracking.js';
+import { createDetectionPacer, createHandTracker, IDLE_AFTER, IDLE_DETECT_INTERVAL, MAX_TRACKING_ERRORS } from '../src/tracking.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const RESULT = { hands: [], gestures: [] };
@@ -103,4 +103,23 @@ test('close() releases the recognizer, also one that is still loading, and ends 
   assert.equal(first.tracker.poll(1e9), false);
   await flush();
   assert.equal(first.state.created, 1);
+});
+
+test('hand detection slows down while nobody is there and returns to full speed with the first hand', () => {
+  const pacer = createDetectionPacer();
+  /** Runs 60 Hz frames over [from, to) and returns how many looked for hands. */
+  const count = (from, to, hasHands) => {
+    let detections = 0;
+    for (let now = from; now < to; now += 1000 / 60) {
+      if (!pacer.due(now)) continue;
+      detections++;
+      pacer.detected(now, hasHands);
+    }
+    return detections;
+  };
+  assert.ok(count(0, 1000, false) >= 60, 'every frame at first');
+  const idle = count(IDLE_AFTER + 1000, IDLE_AFTER + 2000, false);
+  assert.ok(idle >= 5 && idle <= 1000 / IDLE_DETECT_INTERVAL, `${idle} detections in an idle second`);
+  assert.ok(count(IDLE_AFTER + 2000, IDLE_AFTER + 3000, true) >= 50, 'every frame once a hand is found');
+  assert.ok(count(IDLE_AFTER + 3000, IDLE_AFTER + 4000, false) >= 60, 'and for a while after it leaves');
 });
