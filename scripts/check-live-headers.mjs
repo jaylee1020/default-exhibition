@@ -11,7 +11,7 @@ const EXPECTED = [
   ['/style.css', /max-age=0\b.*must-revalidate/],
   ['/src/main.js', /max-age=0\b.*must-revalidate/],
   ['/vendor/mediapipe/tasks-vision.js', /immutable/],
-  ['/fonts/schibsted-grotesk-var-latin.woff2', /immutable/]
+  ['/fonts/schibsted-grotesk-var-basic-latin.woff2', /immutable/]
 ];
 
 let failed = 0;
