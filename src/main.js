@@ -95,7 +95,8 @@ function createFrameLoop(engine, tracker, telemetry) {
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
       video.videoHeight > 0;
-    if (tracker.poll(now) && hasVideoFrame && pacer.due(now) && isNewFrame(now)) {
+    // isNewFrame before pacer.due, so a frame skipped while idle is used up rather than detected later.
+    if (tracker.poll(now) && hasVideoFrame && isNewFrame(now) && pacer.due(now)) {
       trackHands(now);
     } else if (now - lastDetection > HANDS_TIMEOUT) {
       // The camera stalled or disconnected: don't leave particles pushed by a stale hand.
