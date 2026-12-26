@@ -7,7 +7,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const RESULT = { hands: [], gestures: [] };
 
 /** A tracker whose recognizers work or fail according to `works` and `creates`. */
-function setup(t, { creates = true } = {}) {
+function setup(t, { creates = true, start = true } = {}) {
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
   const state = { works: true, creates, created: 0, closed: 0, log: [] };
@@ -31,6 +31,7 @@ function setup(t, { creates = true } = {}) {
       onError: (count, stopped) => stopped && state.log.push(`stopped after ${count}`)
     }
   );
+  if (start) tracker.start();
   const fail = (now) => {
     state.works = false;
     for (let i = 0; i < MAX_TRACKING_ERRORS; i++) assert.equal(tracker.detect({}, now), null);
@@ -103,4 +104,25 @@ test('close() releases the recognizer, also one that is still loading, and ends 
   assert.equal(first.tracker.poll(1e9), false);
   await flush();
   assert.equal(first.state.created, 1);
+});
+
+test('nothing is loaded before start(), and only once after it', async (t) => {
+  const { state, tracker } = setup(t, { start: false });
+  assert.equal(tracker.poll(0), false);
+  assert.equal(tracker.poll(100000), false);
+  await flush();
+  assert.equal(state.created, 0);
+  tracker.start();
+  tracker.start();
+  await flush();
+  assert.equal(state.created, 1);
+  assert.equal(tracker.poll(100001), true);
+});
+
+test('closed before the camera was ever live, it never loads', async (t) => {
+  const { state, tracker } = setup(t, { start: false });
+  tracker.close();
+  tracker.start();
+  await flush();
+  assert.equal(state.created, 0);
 });

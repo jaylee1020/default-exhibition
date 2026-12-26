@@ -193,6 +193,26 @@ async function runModesScenario(cdp, port, checks) {
   } finally {
     await page.close();
   }
+
+  // Hand tracking is megabytes: nothing of it may load while the camera prompt is still unanswered.
+  const waiting = await openPage(cdp, port, {
+    initScript: buildProbeScript({ forceCanvas2D: false }) + ';navigator.mediaDevices.getUserMedia = () => new Promise(() => {});',
+    url: `http://127.0.0.1:${port}/`
+  });
+  try {
+    let drawn = false;
+    const deadline = Date.now() + 20000;
+    while (!drawn && Date.now() < deadline) {
+      await sleep(200);
+      drawn = await waiting.evaluate(`document.getElementById('splash')?.hidden === true && __probe.frames > 3`).catch(() => false);
+    }
+    await sleep(500);
+    const loaded = await waiting.evaluate(`performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)`);
+    const early = loaded.filter((path) => /^\/(models|vendor)\/|gesture\.js$/.test(path));
+    check('no-hand-tracking-before-camera', drawn && loaded.length > 5 && early.length === 0, { drawn, files: loaded.length, early });
+  } finally {
+    await waiting.close();
+  }
   if (!options.json) console.log(`modes: ${((Date.now() - startedAt) / 1000).toFixed(1)} s`);
 }
 

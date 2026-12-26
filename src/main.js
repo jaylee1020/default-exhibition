@@ -11,6 +11,8 @@ const NEXT_POSTER_KEYS = new Set([' ', 'Enter', 'ArrowRight']);
 const HANDS_TIMEOUT = 500; // ms without a camera frame after which hands are dropped
 const FALLBACK_DETECT_INTERVAL = 31; // ms, when requestVideoFrameCallback is unavailable
 const RESIZE_DEBOUNCE = 150; // ms
+// The two largest files of hand tracking, which MediaPipe would only ask for one after the other.
+const TRACKING_FILES = ['/models/gesture_recognizer.task', '/vendor/mediapipe/wasm/vision_wasm_internal.wasm'];
 
 const shell = document.querySelector('.app-shell');
 const video = document.querySelector('.camera');
@@ -211,6 +213,10 @@ function keepScreenAwake() {
   });
 }
 
+function prefetch(urls) {
+  for (const href of urls) document.head.append(Object.assign(document.createElement('link'), { rel: 'prefetch', href }));
+}
+
 async function boot(replay, telemetry) {
   telemetry?.onBootStart(performance.now());
   if (kiosk) {
@@ -229,10 +235,6 @@ async function boot(replay, telemetry) {
     () => !touchMode
   );
 
-  // Hand tracking is imported lazily so that, if it fails to load, the poster still runs. Start
-  // fetching now; the tracker below imports it again and reports any failure.
-  if (!replay) import('./gesture.js').catch(() => {});
-
   // The poster starts first, so it is up while the visitor answers the camera prompt.
   const size = viewportSize();
   const onPosterChange = telemetry
@@ -247,10 +249,13 @@ async function boot(replay, telemetry) {
   replay?.attachEngine?.(engine);
   watchViewport(engine, size, telemetry);
 
-  // Created after the poster engine has read the GPU name that the delegate depends on.
+  // Hand tracking is almost everything this site downloads, so it starts only once the camera is
+  // live: visitors who refuse the camera, have none or use touch never fetch it. It is imported
+  // lazily so that, if it fails to load, the poster still runs.
   const tracker = createHandTracker(
     async () => {
       if (replay) return replay.createRecognizer();
+      prefetch(TRACKING_FILES);
       const { createGestureRecognizer } = await import('./gesture.js');
       return createGestureRecognizer();
     },
@@ -291,6 +296,7 @@ async function boot(replay, telemetry) {
   // failed, the error screen covers the poster, so everything behind it stops until it is back.
   const stopCamera = startCamera(video, {
     onLive() {
+      tracker.start();
       if (shownError !== null) {
         shownError = null;
         hideError();
