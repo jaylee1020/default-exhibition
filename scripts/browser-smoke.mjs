@@ -196,20 +196,25 @@ async function runModesScenario(cdp, port, checks) {
 
   // Hand tracking is megabytes: nothing of it may load while the camera prompt is still unanswered.
   const waiting = await openPage(cdp, port, {
-    initScript: buildProbeScript({ forceCanvas2D: false }) + ';navigator.mediaDevices.getUserMedia = () => new Promise(() => {});',
-    url: `http://127.0.0.1:${port}/`
+    initScript: buildProbeScript({ forceCanvas2D: false }) + ';navigator.mediaDevices.getUserMedia = () => new Promise(() => {});'
+  });
+  // Every request as it is sent, so a download still running counts too.
+  const asked = [];
+  cdp.on(({ method, params, sessionId }) => {
+    if (method === 'Network.requestWillBeSent' && sessionId === waiting.sessionId) asked.push(new URL(params.request.url).pathname);
   });
   try {
+    await waiting.send('Network.enable');
+    await waiting.send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
     let drawn = false;
     const deadline = Date.now() + 20000;
     while (!drawn && Date.now() < deadline) {
       await sleep(200);
-      drawn = await waiting.evaluate(`document.getElementById('splash')?.hidden === true && __probe.frames > 3`).catch(() => false);
+      drawn = await waiting.evaluate(`document.getElementById('splash')?.hidden === true && __probe.glDraws > 3`).catch(() => false);
     }
     await sleep(500);
-    const loaded = await waiting.evaluate(`performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)`);
-    const early = loaded.filter((path) => /^\/(models|vendor)\/|gesture\.js$/.test(path));
-    check('no-hand-tracking-before-camera', drawn && loaded.length > 5 && early.length === 0, { drawn, files: loaded.length, early });
+    const early = asked.filter((path) => /^\/(models|vendor)\/|gesture\.js$/.test(path));
+    check('no-hand-tracking-before-camera', drawn && asked.includes('/src/main.js') && early.length === 0, { drawn, requests: asked.length, early });
   } finally {
     await waiting.close();
   }

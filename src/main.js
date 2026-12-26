@@ -1,6 +1,7 @@
 import { createHangulBackdrop } from './backdrop.js';
 import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
+import { importRetrying } from './load.js';
 import { startTouchInput } from './touch.js';
 import { createHandTracker } from './tracking.js';
 import { hideError, hideSplash, posterInsets, showCameraError, showCaption, showStartupError } from './ui.js';
@@ -252,11 +253,13 @@ async function boot(replay, telemetry) {
   // Hand tracking is almost everything this site downloads, so it starts only once the camera is
   // live: visitors who refuse the camera, have none or use touch never fetch it. It is imported
   // lazily so that, if it fails to load, the poster still runs.
+  let prefetched = false; // once: a recognizer that keeps failing is created again all day
   const tracker = createHandTracker(
     async () => {
       if (replay) return replay.createRecognizer();
-      prefetch(TRACKING_FILES);
-      const { createGestureRecognizer } = await import('./gesture.js');
+      if (!prefetched) prefetch(TRACKING_FILES);
+      prefetched = true;
+      const { createGestureRecognizer } = await importRetrying('./gesture.js');
       return createGestureRecognizer();
     },
     {
