@@ -35,21 +35,27 @@ async function runScenario(cdp, port, checks, { name, forceCanvas2D }) {
     }
     check('boots', started, 'splash hidden, no error screen within 30 s');
 
-    // Counts frames and draws over at least `ms`, longer (up to 15 s) until 30 frames have run.
-    const measure = async (ms) => {
-      const read = () => evaluate('({ f: __probe.frames, d: __probe.draws, c: __probe.canvas2dClears, g: __probe.glDraws })');
+    // Counts frames and draws over at least `ms`, longer (up to 15 s) until the counts are `enough`.
+    // Software rendering manages 3 to 8 frames a second, so every frame waited for costs CI time.
+    const measure = async (ms, enough) => {
+      const read = () => evaluate('({ f: __probe.frames, d: __probe.draws, c: __probe.canvas2dClears, g: __probe.glDraws, m: __probe.cameraComposites })');
       const before = await read();
       const start = Date.now();
-      await sleep(ms);
-      let after = await read();
-      while (after.f - before.f < 30 && Date.now() - start < 15000) {
-        await sleep(250);
-        after = await read();
+      for (;;) {
+        await sleep(Date.now() - start < ms ? ms : 250);
+        const after = await read();
+        const counts = {
+          frames: after.f - before.f,
+          draws: after.d - before.d,
+          clears: after.c - before.c,
+          glDraws: after.g - before.g,
+          composites: after.m - before.m
+        };
+        if (enough(counts) || Date.now() - start >= 15000) return counts;
       }
-      return { frames: after.f - before.f, draws: after.d - before.d, clears: after.c - before.c, glDraws: after.g - before.g };
     };
 
-    const steady = await measure(2000);
+    const steady = await measure(2000, (counts) => counts.frames >= 20);
     const contexts = await evaluate('__probe.contexts');
     const live = contexts.filter((c) => c.ok);
     check('opaque-canvas', live.length > 0 && live.every((c) => c.alpha === false), contexts);
@@ -109,18 +115,19 @@ async function runScenario(cdp, port, checks, { name, forceCanvas2D }) {
       await sleep(250);
     }
     check('resized-canvas', canvas.cssW === '1280px' && canvas.cssH === '800px' && canvas.w === 2560 && canvas.h === 1600, canvas);
-    const beforeComposites = await evaluate('__probe.cameraComposites');
-    const after = await measure(1500);
-    const composites = await evaluate('__probe.cameraComposites') - beforeComposites;
-    check('live-camera-and-hangul-after-stress', composites > 1, { composites });
-    check('draws-after-stress', forceCanvas2D ? after.draws > 0 : after.glDraws > 0, after);
+    const redrawn = (counts) => (forceCanvas2D ? counts.draws : counts.glDraws) > 0;
+    const after = await measure(500, (counts) => redrawn(counts) && counts.composites > 1);
+    check('live-camera-and-hangul-after-stress', after.composites > 1, after);
+    check('draws-after-stress', redrawn(after), after);
 
     let model = null;
     for (let i = 0; i < 60 && !model; i++) {
       model = (await evaluate('__probe.fetches')).find((f) => /\.task(\?|$)/.test(f.url)) ?? null;
       if (!model) await sleep(250);
     }
-    await sleep(2000); // give the recognizer time to finish starting or fail
+    // Give the recognizer time to finish starting or fail; the checks above have usually taken that long.
+    const modelAge = model ? (await evaluate('performance.now()')) - model.at : 0;
+    await sleep(Math.max(0, 5000 - modelAge));
     const { errors, warnings } = await evaluate('({ errors: __probe.errors, warnings: __probe.warnings })');
     const realErrors = errors.filter((text) => !BENIGN_CONSOLE.some((pattern) => pattern.test(text)));
     check('no-console-errors', realErrors.length === 0, realErrors.slice(0, 5));

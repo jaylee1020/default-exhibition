@@ -394,8 +394,8 @@ export function buildProbeScript({ forceCanvas2D = false, forceWebGLLinkFail = f
       const url = String(input?.url ?? input);
       const result = origFetch(input, init);
       result.then(
-        (r) => probe.fetches.push({ url, status: r.status }),
-        () => probe.fetches.push({ url, status: 0 })
+        (r) => probe.fetches.push({ url, status: r.status, at: performance.now() }),
+        () => probe.fetches.push({ url, status: 0, at: performance.now() })
       );
       return result;
     };
