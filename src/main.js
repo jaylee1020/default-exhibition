@@ -2,7 +2,7 @@ import { createHangulBackdrop } from './backdrop.js';
 import { startCamera } from './camera.js';
 import { createPosterEngine } from './engine.js';
 import { startTouchInput } from './touch.js';
-import { createHandTracker } from './tracking.js';
+import { createDetectionPacer, createHandTracker } from './tracking.js';
 import { hideError, hideSplash, posterInsets, showCameraError, showCaption, showStartupError } from './ui.js';
 import { viewportSize } from './util.js';
 import { createVictoryDetector } from './victory.js';
@@ -65,6 +65,7 @@ function createFrameLoop(engine, tracker, telemetry) {
   };
 
   const isNewFrame = tracker && createNewFrameCheck(video);
+  const pacer = createDetectionPacer();
   const detectVictory = createVictoryDetector(() => {
     telemetry?.onVictory();
     engine.next();
@@ -79,6 +80,7 @@ function createFrameLoop(engine, tracker, telemetry) {
     const { hands, gestures } = result;
     engine.setHands(hands, video.videoWidth, video.videoHeight);
     detectVictory(gestures, now);
+    pacer.detected(now, hands.length > 0);
     lastDetection = now;
     telemetry?.onDetect(performance.now() - t0, hands.length, gestures, now, engine.getStats());
   }
@@ -93,7 +95,7 @@ function createFrameLoop(engine, tracker, telemetry) {
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
       video.videoHeight > 0;
-    if (tracker.poll(now) && hasVideoFrame && isNewFrame(now)) {
+    if (tracker.poll(now) && hasVideoFrame && pacer.due(now) && isNewFrame(now)) {
       trackHands(now);
     } else if (now - lastDetection > HANDS_TIMEOUT) {
       // The camera stalled or disconnected: don't leave particles pushed by a stale hand.
