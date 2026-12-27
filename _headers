@@ -18,7 +18,7 @@
 /vendor/*
   Cache-Control: public, max-age=31536000, immutable
 
-# Cloudflare compresses only some content types, and the model shrinks by a quarter.
+# Cloudflare compresses only some content types, and the model shrinks by a third.
 /models/*
   Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/x-protobuf
@@ -33,7 +33,7 @@
   Cache-Control: public, max-age=86400, stale-while-revalidate=3600
 
 # _redirects answers these with the .br copy next to them, see scripts/compress.mjs.
-/models/gesture_recognizer.task
+/models/hand-gestures-int8.bin
   Content-Encoding: br
 
 /vendor/mediapipe/tasks-vision.js

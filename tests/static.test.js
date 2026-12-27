@@ -49,7 +49,7 @@ test('src modules use only relative imports with file extensions (browsers load 
 
 test('modules loaded with importRetrying() exist on disk', () => {
   const targets = srcFiles.flatMap((file) => [...read(`src/${file}`).matchAll(/\bimportRetrying\(\s*'([^']+)'/g)].map(([, url]) => url));
-  assert.deepEqual(targets.sort(), ['../vendor/mediapipe/tasks-vision.js', './gesture.js']);
+  assert.deepEqual(targets.sort(), ['../vendor/mediapipe/tasks-vision.js', './gesture.js', './unpack-model.js']);
   for (const url of targets) assert.ok(existsSync(resolve(root, 'src', url)), `${url} does not exist`);
 });
 
