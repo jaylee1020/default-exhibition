@@ -3,7 +3,7 @@ import { createBackoff } from './retry.js';
 export const MAX_TRACKING_ERRORS = 10; // consecutive detect errors before the recognizer is replaced
 
 /**
- * Owns the hand recognizer. It is created with `create()` (async) and, when creating it fails or
+ * Owns the hand recognizer. `start()` creates it with `create()` (async) and, when creating it fails or
  * it fails MAX_TRACKING_ERRORS times in a row, closed and created again after a growing wait.
  * Everything is driven by `poll(now)` from the frame loop, so nothing is retried while the tab is
  * hidden or the loop is stopped.
@@ -13,6 +13,7 @@ export const MAX_TRACKING_ERRORS = 10; // consecutive detect errors before the r
 export function createHandTracker(create, { onReady, onError } = {}) {
   const backoff = createBackoff();
   let recognizer = null;
+  let started = false;
   let loading = false;
   let closed = false;
   let retryAt = null;
@@ -46,13 +47,19 @@ export function createHandTracker(create, { onReady, onError } = {}) {
       loading = false;
     }
   }
-  load();
 
   return {
+    /** Loads the recognizer. Only the first call counts. */
+    start() {
+      if (started || closed) return;
+      started = true;
+      load();
+    },
+
     /** Call every frame. Returns whether `detect` can be called, and retries when it is time. */
     poll(now) {
       if (recognizer) return true;
-      if (loading || closed) return false;
+      if (!started || loading || closed) return false;
       if (retryAt === null) {
         retryAt = now + backoff.down(now);
       } else if (now >= retryAt) {

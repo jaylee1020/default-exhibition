@@ -1,5 +1,5 @@
-import { FilesetResolver, GestureRecognizer } from '../vendor/mediapipe/tasks-vision.js';
 import { isSoftwareGpu } from './device.js';
+import { importRetrying } from './load.js';
 
 const MODEL_URL = '/models/gesture_recognizer.task';
 const WASM_ROOT = '/vendor/mediapipe/wasm';
@@ -25,7 +25,11 @@ function createCanvas() {
   return offscreenWebGL ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
 }
 
-const defaultDeps = { FilesetResolver, GestureRecognizer, createCanvas };
+/** Not a static import: if it failed to load, this module could never be imported again. */
+async function loadMediaPipe() {
+  const { FilesetResolver, GestureRecognizer } = await importRetrying('../vendor/mediapipe/tasks-vision.js');
+  return { FilesetResolver, GestureRecognizer, createCanvas };
+}
 
 async function createRecognizer(deps, fileset, delegate) {
   const canvas = deps.createCanvas?.();
@@ -43,7 +47,8 @@ async function createRecognizer(deps, fileset, delegate) {
   }
 }
 
-export async function createGestureRecognizer(deps = defaultDeps) {
+export async function createGestureRecognizer(deps) {
+  deps ??= await loadMediaPipe();
   const fileset = await deps.FilesetResolver.forVisionTasks(WASM_ROOT);
   let created;
   try {

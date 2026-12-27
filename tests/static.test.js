@@ -46,6 +46,12 @@ test('src modules use only relative imports with file extensions (browsers load 
   }
 });
 
+test('modules loaded with importRetrying() exist on disk', () => {
+  const targets = srcFiles.flatMap((file) => [...read(`src/${file}`).matchAll(/\bimportRetrying\(\s*'([^']+)'/g)].map(([, url]) => url));
+  assert.deepEqual(targets.sort(), ['../vendor/mediapipe/tasks-vision.js', './gesture.js']);
+  for (const url of targets) assert.ok(existsSync(resolve(root, 'src', url)), `${url} does not exist`);
+});
+
 test('every src module parses as an ES module', () => {
   const dir = mkdtempSync(join(tmpdir(), 'syntax-'));
   try {
@@ -174,7 +180,13 @@ test('index.html preload/prefetch/modulepreload links match assets used by style
     assert.ok(referenced, `index.html preloads/prefetches ${href}, which is not referenced by style.css or src/`);
     checked++;
   }
-  assert.ok(checked >= 3, `expected at least 3 preload/prefetch links, found ${checked}`);
+  assert.ok(checked >= 1, 'expected to find the font preload');
+});
+
+test('index.html loads no part of hand tracking, which is megabytes that wait for the camera', () => {
+  assert.doesNotMatch(read('index.html'), /\/(models|vendor)\/|gesture\.js/);
+  const imports = srcFiles.filter((file) => /^\s*import\b(?!\s*\()[^;]*(gesture\.js|vendor\/)/m.test(read(`src/${file}`)));
+  assert.deepEqual(imports, [], 'load gesture.js and MediaPipe with importRetrying()');
 });
 
 test('every script and test module parses cleanly with node --check', () => {

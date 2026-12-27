@@ -18,8 +18,10 @@
 /vendor/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Cloudflare compresses only some content types, and the model shrinks by a quarter.
 /models/*
   Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/x-protobuf
 
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
