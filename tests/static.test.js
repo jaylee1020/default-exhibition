@@ -199,6 +199,14 @@ test('index.html preload/prefetch/modulepreload links match assets used by style
   assert.ok(checked >= 1, 'expected to find the font preload');
 });
 
+// The font has only these characters; any other would silently appear in the system font.
+test('text on screen uses only characters the font has, besides Korean', () => {
+  const inFont = /^[\x20-\x7e·–—‘’“”•…\s]$/;
+  const visible = [read('index.html').replace(/<!--[\s\S]*?-->/g, ''), ...['ui.js', 'content.js'].map((file) => read(`src/${file}`).replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, ''))].join('');
+  const missing = [...new Set(visible)].filter((char) => !inFont.test(char) && !/\p{Script=Hangul}/u.test(char));
+  assert.deepEqual(missing, []);
+});
+
 test('index.html loads no part of hand tracking, which is megabytes that wait for the camera', () => {
   assert.doesNotMatch(read('index.html'), /\/(models|vendor)\/|gesture\.js/);
   const imports = srcFiles.filter((file) => /^\s*import\b(?!\s*\()[^;]*(gesture\.js|vendor\/)/m.test(read(`src/${file}`)));

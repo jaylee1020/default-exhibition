@@ -8,13 +8,14 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Same typeface as o5102o.com (latin subset; Korean falls back to the system font). */
+/* Same typeface as o5102o.com. Only basic Latin, common quotes and dashes: Korean and accented letters fall back to
+   the system font. Cut down with fonttools from Schibsted Grotesk (SIL Open Font License 1.1). */
 @font-face {
   font-family: "Schibsted Grotesk";
   font-style: normal;
   font-weight: 400 900;
   font-display: swap;
-  src: url("/fonts/schibsted-grotesk-var-latin.woff2") format("woff2");
+  src: url("/fonts/schibsted-grotesk-var-basic-latin.woff2") format("woff2");
 }
 
 * {
