@@ -31,10 +31,23 @@ async function loadMediaPipe() {
   return { FilesetResolver, GestureRecognizer, createCanvas, loadModel };
 }
 
-async function loadModel() {
-  const [response, { unpackModel }] = await Promise.all([fetch(MODEL_URL), importRetrying('./unpack-model.js')]);
-  if (!response.ok) throw new Error(`Hand model failed to load: ${response.status}`);
-  return unpackModel(await response.arrayBuffer());
+let modelFailed = false;
+
+/** The model is cached for a year, so after a failure ask the server again instead of reading the same broken copy. */
+export async function loadModel() {
+  try {
+    const [response, { unpackModel }] = await Promise.all([
+      fetch(MODEL_URL, modelFailed ? { cache: 'reload' } : undefined),
+      importRetrying('./unpack-model.js')
+    ]);
+    if (!response.ok) throw new Error(`Hand model failed to load: ${response.status}`);
+    const model = unpackModel(await response.arrayBuffer());
+    modelFailed = false;
+    return model;
+  } catch (error) {
+    modelFailed = true;
+    throw error;
+  }
 }
 
 async function createRecognizer(deps, fileset, model, delegate) {

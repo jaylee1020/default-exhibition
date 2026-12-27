@@ -104,10 +104,13 @@ test('files for coding agents are not served', () => {
   assert.deepEqual(redirects.filter(([, , status]) => status !== '200'), [['/evals/*', '/', '302'], ['/AGENTS.md', '/', '302']]);
 });
 
+// Tabs opened before the smaller model went live still ask for this one, and scripts/pack-model.mjs reads it.
+const KEPT_MODEL = 'gesture_recognizer.task';
+
 test('every model and font file is referenced (an unused copy is megabytes of dead deploy)', () => {
   const sources = ['index.html', 'style.css', ...srcFiles.map((file) => `src/${file}`)].map(read).join('\n');
   for (const dir of ['models', 'fonts']) {
-    for (const name of readdirSync(join(root, dir)).filter((n) => !n.startsWith('.') && !n.endsWith('.br'))) {
+    for (const name of readdirSync(join(root, dir)).filter((n) => !n.startsWith('.') && !n.endsWith('.br') && n !== KEPT_MODEL && n !== '404.html')) {
       assert.ok(sources.includes(`/${dir}/${name}`), `${dir}/${name} is not referenced from index.html, style.css or src/`);
     }
   }
@@ -134,9 +137,13 @@ test('_headers: code that changes in place revalidates, large assets are immutab
   for (const path of ['/style.css', '/src/*']) {
     assert.match(rules.get(path)?.get('cache-control') ?? '', /max-age=0\b.*must-revalidate/, `${path}`);
   }
-  for (const dir of IMMUTABLE_DIRS) {
-    assert.match(rules.get(`/${dir}*`)?.get('cache-control') ?? '', /immutable/, `/${dir}*`);
-  }
+  const models = readdirSync(join(root, 'models')).filter((name) => !/^\.|\.(br|html)$/.test(name)).map((name) => `/models/${name}`);
+  for (const path of ['/vendor/*', '/fonts/*', ...models]) assert.match(rules.get(path)?.get('cache-control') ?? '', /immutable/, path);
+});
+
+test('a missing model is a 404 that is not cached, never the home page', () => {
+  assert.ok(existsSync(join(root, 'models/404.html')), 'Cloudflare answers with the home page if there is no 404 page');
+  assert.equal(parseHeaders().has('/models/*'), false, 'a rule for all of /models/ also covers missing files');
 });
 
 test('compressed copies hold exactly the file they stand in for, and are announced as brotli', () => {

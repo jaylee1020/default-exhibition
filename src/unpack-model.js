@@ -6,12 +6,27 @@
  *
  * Layout: u32 header length, JSON header { size, tensors: [offset, channels, perChannel, interleaved, isFloat32] },
  * scales (u8 per channel, in eighths of a power of two), weights (i8, channel by channel), then every other byte of the
- * original in order.
+ * original in order. scripts/pack-model.mjs makes it.
+ *
+ * Throws if the length is not exactly right: MediaPipe accepts a broken model and then just finds no hands.
  */
 export function unpackModel(packed) {
   const bytes = new Uint8Array(packed);
+  if (bytes.length < 4) throw new Error('Hand model is empty');
   const headerEnd = 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+  if (headerEnd > bytes.length) throw new Error('Hand model is cut off');
   const { size, tensors } = JSON.parse(new TextDecoder().decode(bytes.subarray(4, headerEnd)));
+  let end = 0; // of the tensor before
+  let expected = headerEnd + size;
+  for (const [offset, channels, count, , isFloat32] of tensors) {
+    const weights = channels * count;
+    if (!(channels > 0 && count > 0 && offset >= end)) throw new Error('Hand model has a broken header');
+    end = offset + weights * (isFloat32 ? 4 : 2);
+    expected += channels + weights - (end - offset);
+  }
+  if (!(tensors.length > 0 && end <= size)) throw new Error('Hand model has a broken header');
+  if (bytes.length !== expected) throw new Error(`Hand model has ${bytes.length} bytes instead of ${expected}`);
+
   const out = new Uint8Array(size);
   const f32 = new Float32Array(1);
   const u32 = new Uint32Array(f32.buffer);
