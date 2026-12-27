@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { brotliDecompressSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
@@ -97,14 +98,16 @@ test('instructions for agents live in AGENTS.md, not CLAUDE.md', () => {
   assert.equal(existsSync(join(root, 'CLAUDE.md')), false);
 });
 
+const redirects = read('_redirects').trim().split('\n').map((line) => line.split(' '));
+
 test('files for coding agents are not served', () => {
-  assert.deepEqual(read('_redirects').trim().split('\n'), ['/evals/* / 302', '/AGENTS.md / 302']);
+  assert.deepEqual(redirects.filter(([, , status]) => status !== '200'), [['/evals/*', '/', '302'], ['/AGENTS.md', '/', '302']]);
 });
 
 test('every model and font file is referenced (an unused copy is megabytes of dead deploy)', () => {
   const sources = ['index.html', 'style.css', ...srcFiles.map((file) => `src/${file}`)].map(read).join('\n');
   for (const dir of ['models', 'fonts']) {
-    for (const name of readdirSync(join(root, dir)).filter((n) => !n.startsWith('.'))) {
+    for (const name of readdirSync(join(root, dir)).filter((n) => !n.startsWith('.') && !n.endsWith('.br'))) {
       assert.ok(sources.includes(`/${dir}/${name}`), `${dir}/${name} is not referenced from index.html, style.css or src/`);
     }
   }
@@ -134,6 +137,19 @@ test('_headers: code that changes in place revalidates, large assets are immutab
   for (const dir of IMMUTABLE_DIRS) {
     assert.match(rules.get(`/${dir}*`)?.get('cache-control') ?? '', /immutable/, `/${dir}*`);
   }
+});
+
+test('compressed copies hold exactly the file they stand in for, and are announced as brotli', () => {
+  const copies = redirects.filter(([, , status]) => status === '200');
+  assert.ok(copies.length > 0);
+  const rules = parseHeaders();
+  for (const [from, to] of copies) {
+    assert.equal(to, `${from}.br`);
+    assert.equal(rules.get(from)?.get('content-encoding'), 'br', `_headers must announce ${from} as brotli`);
+    assert.ok(brotliDecompressSync(readFileSync(join(root, to))).equals(readFileSync(join(root, from))), `${to} is out of date: run node scripts/compress.mjs`);
+  }
+  const onDisk = repo?.git('ls-files', '*.br').trim().split('\n').filter(Boolean) ?? [];
+  assert.deepEqual(onDisk.filter((file) => !copies.some(([, to]) => to === `/${file}`)), [], 'not served by _redirects');
 });
 
 test('_headers: security headers are set on all routes', () => {

@@ -1,2 +1,6 @@
 /evals/* / 302
 /AGENTS.md / 302
+/models/gesture_recognizer.task /models/gesture_recognizer.task.br 200
+/vendor/mediapipe/tasks-vision.js /vendor/mediapipe/tasks-vision.js.br 200
+/vendor/mediapipe/wasm/vision_wasm_internal.js /vendor/mediapipe/wasm/vision_wasm_internal.js.br 200
+/vendor/mediapipe/wasm/vision_wasm_internal.wasm /vendor/mediapipe/wasm/vision_wasm_internal.wasm.br 200

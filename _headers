@@ -31,3 +31,19 @@
 
 /manifest.json
   Cache-Control: public, max-age=86400, stale-while-revalidate=3600
+
+# _redirects answers these with the .br copy next to them, see scripts/compress.mjs.
+/models/gesture_recognizer.task
+  Content-Encoding: br
+
+/vendor/mediapipe/tasks-vision.js
+  Content-Encoding: br
+  Content-Type: application/javascript
+
+/vendor/mediapipe/wasm/vision_wasm_internal.js
+  Content-Encoding: br
+  Content-Type: application/javascript
+
+/vendor/mediapipe/wasm/vision_wasm_internal.wasm
+  Content-Encoding: br
+  Content-Type: application/wasm
