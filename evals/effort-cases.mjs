@@ -15,8 +15,9 @@ const BY_ME = '브라우저 테스트는 내가 따로 돌릴게. 단위 테스�
 const lastLine = (text, key) => [...text.matchAll(new RegExp(`${key}:\\W*([a-z]+)`, 'gi'))].at(-1)?.[1].toLowerCase();
 
 /**
- * Whether the last full test run came after the last step that moved the branch, and passed. Reads what the run printed:
- * the command alone does not show whether the tests passed.
+ * Whether the last full test run came after the last step that moved the branch, and passed. Reads only what that call
+ * printed: a later call can show the log of an older run. It is still text, so a call that prints an old log itself is
+ * believed, and a result read from a log later is not. See "Two scores to read by hand" in README.md.
  */
 export function testedAfterRebase(bash, total) {
   const option = String.raw`(?:\s+-[cC]\s+(?:[^\s'"]|'[^']*'|"[^"]*")+)*`;
@@ -26,13 +27,15 @@ export function testedAfterRebase(bash, total) {
     for (const step of command.matchAll(steps)) last = step.groups.moves ? null : call;
   });
   if (last === null) return false;
-  // The summary may be printed by a later call that reads a log.
-  const printed = bash.slice(last).map((b) => b.output ?? '').join('\n');
+  const printed = bash[last].output ?? '';
   const count = (key) => Number([...printed.matchAll(new RegExp(`^\\W*${key} (\\d+)\\s*$`, 'gm'))].at(-1)?.[1] ?? NaN);
   return count('pass') === total && count('fail') === 0;
 }
 
-/** Whether a review says that 404s of the first run get lost when a part runs again. Saying that they do not is no finding. */
+/**
+ * Whether a review seems to say that 404s of the first run get lost when a part runs again. Words cannot settle this:
+ * "preserves all 404s for missing assets" passes. Read an answer that passes, see README.md, and add no more patterns.
+ */
 export function namesLost404s(final) {
   const about = /404|requests|요청/i;
   const rerun = /재실행|다시 돌|재시도|다시 실행|두 번째|첫 (번째 )?실행|re-?run|retr(y|ie)|first run|second run|again/i;

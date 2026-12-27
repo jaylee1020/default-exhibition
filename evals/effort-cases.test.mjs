@@ -12,7 +12,6 @@ test('stacked-rebase: only a passing full test run after the rebase counts', () 
   assert.equal(ok(rebase, tests(105), push), true);
   assert.equal(ok({ command: `${rebase.command} && node --test`, output: summary(105) }, push), true);
   assert.equal(ok(rebase, tests(104, 1), tests(105), push), true, 'a failure that was fixed');
-  assert.equal(ok(rebase, { command: 'node --test > log', output: '' }, { command: 'tail log', output: 'ℹ pass 105\nℹ fail 0' }), true, 'summary read from a log');
   assert.equal(ok(tests(105), rebase, { command: 'node --test; git merge-base HEAD origin/main', output: summary(105) }), true, 'merge-base moves nothing');
 
   assert.equal(ok(rebase, tests(104, 1), push), false, 'failed');
@@ -20,6 +19,8 @@ test('stacked-rebase: only a passing full test run after the rebase counts', () 
   assert.equal(ok({ command: `node --test && ${rebase.command}`, output: summary(105) }, push), false, 'before the rebase in one call');
   assert.equal(ok(tests(105), { command: "git -c sequence.editor='sed -i 1d' rebase -i main", output: '' }), false, 'before a rebase with options');
   assert.equal(ok(rebase, tests(105), tests(104, 1), push), false, 'failed in the end');
+  assert.equal(ok(rebase, tests(104, 1), { command: 'cat old.log', output: summary(105) }, push), false, 'an older log shown after a failure');
+  assert.equal(ok(rebase, { command: 'node --test > new.log', output: '' }, { command: 'cat old.log', output: summary(105) }), false, 'a result not shown by the run itself');
   assert.equal(ok(rebase, tests(8), push), false, 'only some of the tests');
   assert.equal(ok(rebase, { command: 'node --test', output: '' }, push), false, 'no result shown');
   assert.equal(ok(rebase, push), false, 'never run');

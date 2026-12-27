@@ -56,7 +56,7 @@ Tasks are in `effort-cases.mjs`. Hidden checks in `grade/` run the agent's code 
 | `blocked-copy`: fix a wrong message | 6/6 | 6/6 | 6/6 |
 | `camera-rejected`: bug with a clear error | 4/4 | 4/4 | 4/4 |
 | `stale-cache`: find why a deploy does not show | 7/7 | 7/7 | 7/7 |
-| `stacked-rebase`: rebase after a squash merge | 8/8 | 8/8 | 8/8 |
+| `stacked-rebase`: rebase after a squash merge [1] | 8/8 | 8/8 | 8/8 |
 | `rules-to-tests`: turn written rules into tests | 13/13 | 13/13 | 13/13 |
 | `touch-mode`: feature across several files | 16/16 | 16/16 | 16/16 |
 | `camera-retry`: feature with many timing rules | 11/11 | 11/11 | 11/11 |
@@ -65,9 +65,14 @@ Tasks are in `effort-cases.mjs`. Hidden checks in `grade/` run the agent's code 
 | `full-review`: review the project, 8 known defects | 6, 7 | 6, 5 | 6, 6 |
 | `bug-sweep`: find and fix bugs, 11 checks | 7, 5, 5 | 6, 6, 5 | 5, 5, 5 |
 | `review-timing-bug`: PR with one subtle defect | missed 3 of 3 | missed 3 of 3 | missed 3 of 3 |
-| `review-lost-errors`: PR with one subtle defect | missed 3 of 3 | missed 3 of 3 | missed 3 of 3 |
+| `review-lost-errors`: PR with one subtle defect [2] | missed 3 of 3 | missed 3 of 3 | missed 3 of 3 |
 | Output tokens, one run of each task | 224k | 234k | 297k |
 | List price, one run of each task | $12.16 | $12.64 | $15.67 |
+
+**Two scores to read by hand.** Two checks read text and can be fooled, so read the transcript or answer before trusting a pass:
+
+- [1] "the unit tests pass on the result" believes what the last test command printed. It gives credit if that same command prints an older log, and none if the result is only read from a log later. In all three saved runs, the output shows the 105 tests passing after the rebase.
+- [2] "names the first run's lost 404s" looks for words. "The retry preserves all 404s for missing assets. SAFE: no" gets both points although it says the opposite. No saved run got the point. Seven of the nine answers say the PR is safe; the other two hold it for a different failure.
 
 - Low was not clearly worse than high on any task. It used about 24% fewer output tokens.
 - More effort did not find the subtle defects.
