@@ -123,7 +123,7 @@ async function runScenario(cdp, port, checks, { name, forceCanvas2D }) {
 
     let model = null;
     for (let i = 0; i < 60 && !model; i++) {
-      model = (await evaluate('__probe.fetches')).find((f) => /\.task(\?|$)/.test(f.url)) ?? null;
+      model = (await evaluate('__probe.fetches')).find((f) => f.url.includes('/models/')) ?? null;
       if (!model) await sleep(250);
     }
     // Give the recognizer time to finish starting or fail; the checks above have usually taken that long.

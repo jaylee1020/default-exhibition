@@ -1,7 +1,7 @@
 import { isSoftwareGpu } from './device.js';
 import { importRetrying } from './load.js';
 
-const MODEL_URL = '/models/gesture_recognizer.task';
+const MODEL_URL = '/models/hand-gestures-int8.bin';
 const WASM_ROOT = '/vendor/mediapipe/wasm';
 
 /** The WebGL context on `canvas`, normally the one MediaPipe made. */
@@ -28,14 +28,33 @@ function createCanvas() {
 /** Not a static import: if it failed to load, this module could never be imported again. */
 async function loadMediaPipe() {
   const { FilesetResolver, GestureRecognizer } = await importRetrying('../vendor/mediapipe/tasks-vision.js');
-  return { FilesetResolver, GestureRecognizer, createCanvas };
+  return { FilesetResolver, GestureRecognizer, createCanvas, loadModel };
 }
 
-async function createRecognizer(deps, fileset, delegate) {
+let modelFailed = false;
+
+/** The model is cached for a year, so after a failure ask the server again instead of reading the same broken copy. */
+export async function loadModel() {
+  try {
+    const [response, { unpackModel }] = await Promise.all([
+      fetch(MODEL_URL, modelFailed ? { cache: 'reload' } : undefined),
+      importRetrying('./unpack-model.js')
+    ]);
+    if (!response.ok) throw new Error(`Hand model failed to load: ${response.status}`);
+    const model = unpackModel(await response.arrayBuffer());
+    modelFailed = false;
+    return model;
+  } catch (error) {
+    modelFailed = true;
+    throw error;
+  }
+}
+
+async function createRecognizer(deps, fileset, model, delegate) {
   const canvas = deps.createCanvas?.();
   try {
     const recognizer = await deps.GestureRecognizer.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: MODEL_URL, delegate },
+      baseOptions: { modelAssetBuffer: model, delegate },
       runningMode: 'VIDEO',
       numHands: 2,
       canvas
@@ -49,16 +68,16 @@ async function createRecognizer(deps, fileset, delegate) {
 
 export async function createGestureRecognizer(deps) {
   deps ??= await loadMediaPipe();
-  const fileset = await deps.FilesetResolver.forVisionTasks(WASM_ROOT);
+  const [fileset, model] = await Promise.all([deps.FilesetResolver.forVisionTasks(WASM_ROOT), deps.loadModel?.()]);
   let created;
   try {
     // On software WebGL (SwiftShader, llvmpipe) the GPU delegate compiles its shaders on the CPU
     // for seconds before the first detection; the CPU (XNNPACK) delegate is faster there.
-    created = await createRecognizer(deps, fileset, isSoftwareGpu ? 'CPU' : 'GPU');
+    created = await createRecognizer(deps, fileset, model, isSoftwareGpu ? 'CPU' : 'GPU');
   } catch (error) {
     if (isSoftwareGpu) throw error;
     console.warn('GPU hand tracking failed, falling back to CPU:', error);
-    created = await createRecognizer(deps, fileset, 'CPU');
+    created = await createRecognizer(deps, fileset, model, 'CPU');
   }
 
   const { recognizer, canvas } = created;

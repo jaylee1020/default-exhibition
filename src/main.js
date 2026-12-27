@@ -13,7 +13,7 @@ const HANDS_TIMEOUT = 500; // ms without a camera frame after which hands are dr
 const FALLBACK_DETECT_INTERVAL = 31; // ms, when requestVideoFrameCallback is unavailable
 const RESIZE_DEBOUNCE = 150; // ms
 // The two largest files of hand tracking, which MediaPipe would only ask for one after the other.
-const TRACKING_FILES = ['/models/gesture_recognizer.task', '/vendor/mediapipe/wasm/vision_wasm_internal.wasm'];
+const TRACKING_FILES = ['/models/hand-gestures-int8.bin', '/vendor/mediapipe/wasm/vision_wasm_internal.wasm'];
 
 const shell = document.querySelector('.app-shell');
 const video = document.querySelector('.camera');

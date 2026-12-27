@@ -62,7 +62,7 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm',
   '.png': 'image/png',
   '.woff2': 'font/woff2',
-  '.task': 'application/octet-stream'
+  '.bin': 'application/octet-stream'
 };
 
 export function findChrome(explicitPath) {
